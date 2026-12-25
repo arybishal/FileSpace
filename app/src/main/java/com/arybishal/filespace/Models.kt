@@ -47,10 +47,15 @@ fun kindOf(name: String, mime: String?, isFolder: Boolean): FileKind {
 
 fun mimeForName(name: String): String {
     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-        ?: when (ext) {
+    return runCatching {
+        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+    }.getOrNull() ?: when (ext) {
             "md" -> "text/markdown"; "json" -> "application/json"; "apk" -> "application/vnd.android.package-archive"
-            "mkv" -> "video/x-matroska"; "opus" -> "audio/opus"; else -> "application/octet-stream"
+            "mkv" -> "video/x-matroska"; "opus" -> "audio/opus"
+            "txt" -> "text/plain"; "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"; "mp4" -> "video/mp4"; "mp3" -> "audio/mpeg"
+            "pdf" -> "application/pdf"; "zip" -> "application/zip"
+            else -> "application/octet-stream"
         }
 }
 
@@ -120,7 +125,15 @@ fun sortItems(items: List<FsItem>, prefs: FolderPrefs): List<FsItem> {
 fun filterItems(items: List<FsItem>, showHidden: Boolean, typeFilter: FileKind?): List<FsItem> =
     items.filter { (showHidden || !it.isHidden) && (typeFilter == null || it.kind == typeFilter || it.isFolder) }
 
-/** Returns error message or null if [name] is a valid new file/folder name. */
+/**
+ * Returns error message or null if [name] is a valid new file/folder
+ * name. Shared storage and removable volumes are FAT-like, so the
+ * FAT rules (invalid characters : * ? " < > | \, trailing dot/space,
+ * reserved names, 255-byte UTF-8 limit) apply to typed names
+ * everywhere — a name Android would reject mid-operation is refused
+ * up front with the reason. Case-only renames pass: callers exclude
+ * the item's own current name from [existing].
+ */
 fun validateName(name: String, existing: Set<String>): String? {
     val n = name.trim()
     return when {
@@ -128,22 +141,24 @@ fun validateName(name: String, existing: Set<String>): String? {
         n == "." || n == ".." -> "That name is reserved"
         n.contains('/') -> "Name cannot contain /"
         n.contains('\u0000') -> "Name contains an invalid character"
-        n.length > 255 -> "Name is too long (max 255 characters)"
-        existing.any { it.equals(n, ignoreCase = true) } -> "An item with this name already exists here"
-        else -> null
+        else -> fatNameProblem(n)
+            ?: if (existing.any { it.equals(n, ignoreCase = true) })
+                "An item with this name already exists here" else null
     }
 }
 
 /** "report.pdf" -> "report (1).pdf", "archive.tar.gz" -> "archive.tar (1).gz", "README" -> "README (1)" */
 fun keepBothName(name: String, existing: Set<String>): String {
-    if (name !in existing) return name
+    // Case-insensitive: FAT-like volumes cannot hold "A.txt" and "a.txt".
+    fun taken(candidate: String) = existing.any { it.equals(candidate, ignoreCase = true) }
+    if (!taken(name)) return name
     val dot = name.lastIndexOf('.')
     val base = if (dot > 0) name.substring(0, dot) else name
     val ext = if (dot > 0) name.substring(dot) else ""
     var i = 1
     while (true) {
         val candidate = "$base ($i)$ext"
-        if (candidate !in existing) return candidate
+        if (!taken(candidate)) return candidate
         i++
     }
 }

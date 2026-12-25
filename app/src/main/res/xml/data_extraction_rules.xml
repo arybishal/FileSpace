@@ -1,13 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Same exclusions as backup_rules.xml, for both cloud backup and
+     device-to-device transfer (Batch C): cloud credentials/account
+     metadata, settings/bookmarks/recents/searches/SAF places (one
+     mixed prefs file, kept on-device), operation journal, update
+     downloads and the Recycle Bin never transfer. -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="datastore/" />
+        <exclude domain="sharedpref" path="filespace_cloud.xml" />
+        <exclude domain="sharedpref" path="filespace_settings.xml" />
+        <exclude domain="sharedpref" path="filespace_ftp.xml" />
+        <exclude domain="file" path="transfer-history.txt" />
+        <exclude domain="file" path="transfer-history.tmp" />
+        <exclude domain="file" path="operation-journal.txt" />
+        <exclude domain="file" path="operation-journal.tmp" />
         <exclude domain="file" path="updates/" />
+        <exclude domain="file" path="RecycleBin/" />
         <exclude domain="external" path="updates/" />
+        <exclude domain="external" path="RecycleBin/" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="datastore/" />
+        <exclude domain="sharedpref" path="filespace_cloud.xml" />
+        <exclude domain="sharedpref" path="filespace_settings.xml" />
+        <exclude domain="sharedpref" path="filespace_ftp.xml" />
+        <exclude domain="file" path="transfer-history.txt" />
+        <exclude domain="file" path="transfer-history.tmp" />
+        <exclude domain="file" path="operation-journal.txt" />
+        <exclude domain="file" path="operation-journal.tmp" />
         <exclude domain="file" path="updates/" />
+        <exclude domain="file" path="RecycleBin/" />
         <exclude domain="external" path="updates/" />
+        <exclude domain="external" path="RecycleBin/" />
     </device-transfer>
 </data-extraction-rules>

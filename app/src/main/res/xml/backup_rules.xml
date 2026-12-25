@@ -1,8 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SEC-003: secrets, caches and downloads never leave the device via
-     Auto Backup. Settings/bookmarks (datastore) may back up. -->
+<!-- SEC-003 (Batch C policy): cloud credentials + account metadata
+     (shared_prefs/filespace_cloud.xml), settings/bookmarks/recents/
+     searches/SAF places (shared_prefs/filespace_settings.xml — one
+     prefs file mixes bookmarks with recents, searches and SAF URIs,
+     so the whole file stays on-device; settings are re-chosen and
+     cloud accounts re-added on a new phone), the operation journal,
+     update downloads and the Recycle Bin never leave the device via
+     Auto Backup. Trashed files must not be backed up either: a
+     deleted file leaving the phone would defeat the bin. -->
 <full-backup-content>
-    <exclude domain="file" path="datastore/" />
+    <exclude domain="sharedpref" path="filespace_cloud.xml" />
+    <exclude domain="sharedpref" path="filespace_settings.xml" />
+    <exclude domain="sharedpref" path="filespace_ftp.xml" />
+    <exclude domain="file" path="transfer-history.txt" />
+    <exclude domain="file" path="transfer-history.tmp" />
+    <exclude domain="file" path="operation-journal.txt" />
+    <exclude domain="file" path="operation-journal.tmp" />
     <exclude domain="file" path="updates/" />
+    <exclude domain="file" path="RecycleBin/" />
     <exclude domain="external" path="updates/" />
+    <exclude domain="external" path="RecycleBin/" />
 </full-backup-content>

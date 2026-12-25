@@ -18,6 +18,7 @@ object Saf {
         val modifiedAt: Long?,
         val mimeType: String?,
         val canWrite: Boolean,
+        val supportsRename: Boolean = false,
     )
 
     private val COLUMNS = arrayOf(
@@ -47,6 +48,7 @@ object Saf {
                     mimeType = mime,
                     canWrite = flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0 ||
                         flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE != 0,
+                    supportsRename = flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0,
                 )
             }
         } catch (_: Exception) { null }
@@ -74,6 +76,7 @@ object Saf {
                         mimeType = mime,
                         canWrite = flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0 ||
                             flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE != 0,
+                        supportsRename = flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0,
                     ))
                 }
             } ?: return null
@@ -81,23 +84,33 @@ object Saf {
         } catch (_: Exception) { null }
     }
 
+    // Names reaching a provider are sanitised at this choke point:
+    // a server/SAF/picker display name can never carry path
+    // components into a create/rename (Batch C).
     fun createFolder(context: Context, parentUri: Uri, name: String): Uri? =
         runCatching {
             DocumentsContract.createDocument(
                 context.contentResolver, toDocumentUri(parentUri),
-                DocumentsContract.Document.MIME_TYPE_DIR, name)
+                DocumentsContract.Document.MIME_TYPE_DIR, safeChildName(name))
         }.getOrNull()
 
     fun createFile(context: Context, parentUri: Uri, mime: String, name: String): Uri? =
         runCatching {
             DocumentsContract.createDocument(
-                context.contentResolver, toDocumentUri(parentUri), mime, name)
+                context.contentResolver, toDocumentUri(parentUri), mime,
+                safeChildName(name))
         }.getOrNull()
 
     fun rename(context: Context, uri: Uri, newName: String): Boolean =
+        renameToUri(context, uri, newName) != null
+
+    /** Rename returning the document's new URI (providers may change
+     *  the document id on rename), or null when refused. */
+    fun renameToUri(context: Context, uri: Uri, newName: String): Uri? =
         runCatching {
-            DocumentsContract.renameDocument(context.contentResolver, toDocumentUri(uri), newName) != null
-        }.getOrDefault(false)
+            DocumentsContract.renameDocument(context.contentResolver,
+                toDocumentUri(uri), safeChildName(newName))
+        }.getOrNull()
 
     fun delete(context: Context, uri: Uri): Boolean {
         // Folder delete: remove children first (providers may not recurse).

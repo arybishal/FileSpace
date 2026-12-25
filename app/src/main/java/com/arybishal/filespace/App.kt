@@ -43,6 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,6 +65,8 @@ sealed class Route {
     object AddCloud : Route()
     data class RemoteBrowser(val accountId: String, val rootUrl: String, val title: String) : Route()
     object Storage : Route()
+    object Ftp : Route()
+    object Cleanup : Route()
     object Settings : Route()
 }
 
@@ -85,6 +90,80 @@ class AppState(
     var recentSearches by mutableStateOf<List<String>>(emptyList())
     var clipboard by mutableStateOf<List<FsItem>>(emptyList())
     var clipboardMove by mutableStateOf(false)
+    // Batch B operation engine state: one operation at a time,
+    // real progress + working cancel + per-item report + journal.
+    var opProgress by mutableStateOf<OpProgress?>(null)
+    var transferHistory by mutableStateOf<List<TransferRecord>>(emptyList())
+    var opReport by mutableStateOf<OpReport?>(null)
+    @Volatile var opCancelRequested = false
+    @Volatile private var currentJournal: OperationJournal? = null
+    @Volatile private var lastProgressAtMs = 0L
+    val operationRunning: Boolean get() = opProgress != null
+
+    /** Call on Dispatchers.IO before the engine starts: writes the
+     *  process-death journal and arms progress/cancel. */
+    fun beginOperation(title: String, items: List<JournalItem>) {
+        opCancelRequested = false
+        val journal = OperationJournal(title, System.currentTimeMillis(), items)
+        currentJournal = journal
+        JournalStore.write(context, journal)
+        opProgress = OpProgress(title, 0, 0, items.firstOrNull()?.name ?: "",
+            0, items.size, journal.startedAtMs)
+    }
+
+    /** Engine progress callback (IO thread); throttled for Compose. */
+    fun updateProgress(progress: OpProgress) {
+        val now = System.currentTimeMillis()
+        val complete = progress.itemsDone >= progress.itemsTotal
+        if (!complete && now - lastProgressAtMs < 150) return
+        lastProgressAtMs = now
+        opProgress = progress.copy(cancelling = opCancelRequested)
+    }
+
+    fun journalItemStarted(name: String) = journalItem(name, JournalItemStatus.IN_PROGRESS)
+    fun journalItemResult(result: OpItemResult) = journalItem(
+        result.name,
+        when (result.status) {
+            OpItemStatus.SUCCEEDED -> JournalItemStatus.DONE
+            OpItemStatus.SKIPPED -> JournalItemStatus.SKIPPED
+            OpItemStatus.CANCELLED -> JournalItemStatus.CANCELLED
+            else -> JournalItemStatus.FAILED
+        }, result.reason)
+
+    private fun journalItem(name: String, status: JournalItemStatus, detail: String? = null) {
+        val journal = currentJournal ?: return
+        val index = journal.indexOfActive(name)
+        if (index < 0) return
+        val updated = journal.withItem(index, status, detail)
+        currentJournal = updated
+        JournalStore.write(context, updated)
+    }
+
+    fun cancelOperation() {
+        opCancelRequested = true
+        opProgress = opProgress?.copy(cancelling = true)
+    }
+
+    /** Clears progress + journal; shows the full report when there
+     *  is anything to explain, otherwise a one-line snackbar. */
+    fun finishOperation(report: OpReport, successMessage: String? = null) {
+        // Transfer files screen: keep the real outcome (Batch B engine).
+        val record = TransferRecord(report.title, System.currentTimeMillis(),
+            report.summaryLine(), report.items, report.cancelled)
+        transferHistory = (listOf(record) + transferHistory).take(50)
+        val historySnapshot = transferHistory
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                TransferHistoryStore.write(context, historySnapshot)
+            }
+        }
+        FileEngine.invalidateFolderSizes()
+        opProgress = null
+        currentJournal = null
+        scope.launch { withContext(Dispatchers.IO) { JournalStore.clear(context) } }
+        if (report.needsReport) opReport = report
+        else snackbar(successMessage ?: report.summaryLine())
+    }
     var snackbar: (String) -> Unit = {}
     var openRoute: (Route) -> Unit = {}
     var goBack: () -> Unit = {}
@@ -98,8 +177,10 @@ class AppState(
     }
     // Retained per-destination scroll states: back navigation restores
     // the exact position instead of resetting to top (v0.1.2 fix).
-    val listScrollStates = mutableMapOf<String, LazyListState>()
-    val gridScrollStates = mutableMapOf<String, LazyGridState>()
+    // Bounded (Batch D): evicting an old scroll state only loses a
+    // remembered position, never data.
+    val listScrollStates = BoundedCache<String, LazyListState>(maxEntries = 24)
+    val gridScrollStates = BoundedCache<String, LazyGridState>(maxEntries = 12)
     fun listState(key: String): LazyListState =
         listScrollStates.getOrPut(scrollStateKey(key)) { LazyListState() }
     fun gridState(key: String): LazyGridState =
@@ -113,12 +194,48 @@ class AppState(
     // initialise from cache and refresh in place without nulling, and
     // an explicit anchor (item key + pixel offset) is recorded and
     // re-applied after load as a second guarantee.
-    val scrollAnchors = mutableMapOf<String, ScrollAnchor>()
-    val folderCache = mutableMapOf<String, List<FsItem>>()
-    val categoryCache = mutableMapOf<String, List<FsItem>>()
-    val remoteCache = mutableMapOf<String, List<RemoteItem>>()
-    val browserStacks = mutableMapOf<String, List<Pair<String, String>>>()
-    val remoteStacks = mutableMapOf<String, List<Pair<String, String>>>()
+    val scrollAnchors = BoundedCache<String, ScrollAnchor>(maxEntries = 64)
+    val folderCache = BoundedCache<String, List<FsItem>>(
+        maxEntries = 24, maxWeight = 30_000) { it.size.toLong() }
+    val categoryCache = BoundedCache<String, List<FsItem>>(
+        maxEntries = 16, maxWeight = 20_000) { it.size.toLong() }
+    val remoteCache = BoundedCache<String, List<RemoteItem>>(
+        maxEntries = 24, maxWeight = 20_000) { it.size.toLong() }
+    val browserStacks = BoundedCache<String, List<Pair<String, String>>>(maxEntries = 32)
+    val remoteStacks = BoundedCache<String, List<Pair<String, String>>>(maxEntries = 32)
+
+    /** Remove a deleted/renamed item from every listing cache so
+     *  returning to the list never flashes the stale row. Scroll
+     *  anchors are untouched — exact position still restores. */
+    fun invalidateItemCaches(itemId: String) {
+        folderCache.updateAll { _, v -> v.filterNot { it.id == itemId } }
+        categoryCache.updateAll { _, v -> v.filterNot { it.id == itemId } }
+        browseCache = browseCache?.filterNot { it.id == itemId }
+        recentCache = recentCache?.filterNot { it.id == itemId }
+        recentAllCache = recentAllCache?.filterNot { it.id == itemId }
+        searchCacheResults = searchCacheResults?.filterNot { it.id == itemId }
+        FileEngine.invalidateFolderSizes()
+    }
+
+    /** onTrimMemory (Batch D): shed listing/thumbnail caches under
+     *  pressure; keep scroll anchors + folder stacks (tiny, and they
+     *  are the exact-restore guarantee) until critical. */
+    fun trimCaches(level: Int) {
+        ThumbCache.trim(level)
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                folderCache.clear(); categoryCache.clear(); remoteCache.clear()
+                browseCache = null; recentCache = null; recentAllCache = null
+                searchCacheResults = null
+                listScrollStates.trimTo(4); gridScrollStates.trimTo(2)
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                folderCache.trimTo(6); categoryCache.trimTo(4)
+                remoteCache.trimTo(6); recentAllCache = null
+            }
+        }
+    }
     var browseCache: List<FsItem>? = null
     var browseCountsCache: Map<String, Int?> = emptyMap()
     var recentCache: List<FsItem>? = null
@@ -159,7 +276,19 @@ class AppState(
         scope.launch { store.saveFolderPrefs(folderPrefs) }
     }
 
-    fun places(): List<Place> = FileEngine.places(context, safPlaces)
+    // Places involve volume stats + SAF existence queries: computed
+    // on IO and cached here, so composition never does that work
+    // (Batch C main-thread fix). places() is a pure cache read.
+    var placesCache by mutableStateOf<List<Place>>(emptyList())
+    fun refreshPlaces() {
+        val saf = safPlaces
+        scope.launch {
+            placesCache = withContext(Dispatchers.IO) {
+                FileEngine.places(context, saf)
+            }
+        }
+    }
+    fun places(): List<Place> = placesCache
 
     fun openItem(item: FsItem, siblings: List<FsItem>) {
         addRecent(item)
@@ -191,11 +320,13 @@ fun resolveAnchorIndex(anchor: ScrollAnchor, keys: List<String>, headerCount: In
  *  placeholder can never overwrite the anchor with a clamped value. */
 @Composable
 fun TrackScrollAnchor(state: AppState, key: String, listState: LazyListState,
-                      keys: List<String>, headerCount: Int = 0) {
+                      keys: List<String>, headerCount: Int = 0, ready: Boolean = true) {
     val anchorKey = scrollStateKey(key)
     var restored by remember(anchorKey) { mutableStateOf(false) }
-    LaunchedEffect(anchorKey, keys.isNotEmpty()) {
-        if (!restored && keys.isNotEmpty()) {
+    // ready=false while a progressive listing is still streaming:
+    // restoring against a partial list would clamp the anchor.
+    LaunchedEffect(anchorKey, keys.isNotEmpty(), ready) {
+        if (!restored && ready && keys.isNotEmpty()) {
             state.scrollAnchors[anchorKey]?.let { anchor ->
                 val target = resolveAnchorIndex(anchor, keys, headerCount)
                 if (listState.firstVisibleItemIndex != target ||
@@ -206,8 +337,8 @@ fun TrackScrollAnchor(state: AppState, key: String, listState: LazyListState,
             restored = true
         }
     }
-    LaunchedEffect(anchorKey, restored, keys) {
-        if (!restored || keys.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(anchorKey, restored, keys, ready) {
+        if (!restored || !ready || keys.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }.collect { (index, offset) ->
@@ -221,11 +352,11 @@ fun TrackScrollAnchor(state: AppState, key: String, listState: LazyListState,
 
 @Composable
 fun TrackGridAnchor(state: AppState, key: String, gridState: LazyGridState,
-                    keys: List<String>) {
+                    keys: List<String>, ready: Boolean = true) {
     val anchorKey = scrollStateKey(key)
     var restored by remember(anchorKey) { mutableStateOf(false) }
-    LaunchedEffect(anchorKey, keys.isNotEmpty()) {
-        if (!restored && keys.isNotEmpty()) {
+    LaunchedEffect(anchorKey, keys.isNotEmpty(), ready) {
+        if (!restored && ready && keys.isNotEmpty()) {
             state.scrollAnchors[anchorKey]?.let { anchor ->
                 val target = resolveAnchorIndex(anchor, keys, 0)
                 if (gridState.firstVisibleItemIndex != target ||
@@ -236,8 +367,8 @@ fun TrackGridAnchor(state: AppState, key: String, gridState: LazyGridState,
             restored = true
         }
     }
-    LaunchedEffect(anchorKey, restored, keys) {
-        if (!restored || keys.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(anchorKey, restored, keys, ready) {
+        if (!restored || !ready || keys.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
         }.collect { (index, offset) ->
@@ -262,9 +393,11 @@ fun NavMotion(contentKey: String, depth: Int, preview: Boolean = false,
         else -> 0
     }
     val progress = remember(contentKey) { Animatable(0f) }
+    val animate = rememberAnimationsEnabled()
     LaunchedEffect(contentKey) {
         prevDepth = depth
-        progress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        if (animate) progress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        else progress.snapTo(1f) // system animations off: instant
     }
     val density = LocalDensity.current
     val slidePx = with(density) { 44.dp.toPx() }
@@ -310,6 +443,10 @@ fun FileSpaceRoot() {
     val scope = rememberCoroutineScope()
     val store = remember { Store(context.applicationContext) }
     val state = remember { AppState(context.applicationContext, store, scope) }
+    DisposableEffect(state) {
+        FileSpaceApp.trimHandler = { level -> state.trimCaches(level) }
+        onDispose { FileSpaceApp.trimHandler = null }
+    }
     val settings by store.settings.collectAsState(initial = store.initialSettings())
     val bookmarks by store.bookmarks.collectAsState(initial = emptyList())
     val recents by store.recents.collectAsState(initial = emptyList())
@@ -319,7 +456,8 @@ fun FileSpaceRoot() {
     LaunchedEffect(settings) { state.settings = settings }
     LaunchedEffect(bookmarks) { state.bookmarks = bookmarks }
     LaunchedEffect(recents) { state.recents = recents }
-    LaunchedEffect(safPlaces) { state.safPlaces = safPlaces }
+    LaunchedEffect(safPlaces) { state.safPlaces = safPlaces; state.refreshPlaces() }
+    LaunchedEffect(state.resumeTick) { state.refreshPlaces() }
     LaunchedEffect(folderPrefs) { state.folderPrefs = folderPrefs }
     LaunchedEffect(recentSearches) { state.recentSearches = recentSearches }
 
@@ -358,8 +496,36 @@ fun FileSpaceRoot() {
         }
 
         LaunchedEffect(Unit) {
-            // Recycle Bin auto-purge: items past 7 days, on every launch.
-            withContext(Dispatchers.IO) { runCatching { Trash.purgeExpired(context) } }
+            // Transfer history must be loaded before any operation
+            // finishes, or the first finish would overwrite older records.
+            if (state.transferHistory.isEmpty()) {
+                state.transferHistory = withContext(Dispatchers.IO) {
+                    TransferHistoryStore.read(context)
+                }
+            }
+            // Batch B: process-death journal + trash orphans + purge.
+            val recovery = withContext(Dispatchers.IO) {
+                runCatching {
+                    val adopted = Trash.recoverOrphans(context)
+                    Trash.purgeExpired(context)
+                    val journal = JournalStore.read(context)
+                    if (journal == null) {
+                        if (adopted.isEmpty()) null else OpReport(
+                            title = "Recycle Bin recovered",
+                            items = adopted.map {
+                                OpItemResult(it, OpItemStatus.SUCCEEDED,
+                                    "found in the bin without an index entry — adopted; " +
+                                    "restore will put it in Download")
+                            })
+                    } else {
+                        val partialNotes = cleanJournalPartials(journalPartialDirs(journal))
+                        JournalStore.clear(context)
+                        journalRecoveryReport(journal, partialNotes +
+                            adopted.map { "Recovered \"$it\" into the Recycle Bin" })
+                    }
+                }.getOrNull()
+            }
+            if (recovery != null) state.opReport = recovery
             // Quiet check at most every 6 hours; never blocks use.
             if (System.currentTimeMillis() - settings.lastUpdateCheck > 6 * 60 * 60 * 1000) {
                 runUpdateCheck(manual = false)
@@ -502,6 +668,8 @@ fun FileSpaceRoot() {
                     is Route.RemoteBrowser -> RemoteBrowserScreen(
                         state, route.accountId, route.rootUrl, route.title)
                     is Route.Storage -> StorageScreen(state)
+                    is Route.Ftp -> FtpScreen(state)
+                    is Route.Cleanup -> CleanupScreen(state)
                     is Route.Settings -> SettingsScreen(state,
                         updateStatus = updateStatus,
                         onCheckUpdate = { runUpdateCheck(manual = true) })
@@ -555,6 +723,12 @@ fun FileSpaceRoot() {
             )
         }
 
+        state.opProgress?.let { progress ->
+            OperationProgressDialog(progress) { state.cancelOperation() }
+        }
+        state.opReport?.let { report ->
+            OperationReportDialog(report) { state.opReport = null }
+        }
         if (showInstallGuide) {
             AlertDialog(
                 onDismissRequest = { showInstallGuide = false },
@@ -620,99 +794,7 @@ fun PushedTopBar(title: String, subtitle: String? = null, onBack: () -> Unit,
     )
 }
 
-// ---------------- Cloud / Storage / Transfers (honest Step 3/4 states) ----------------
-
-@Composable
-fun StorageScreen(state: AppState) {
-    val context = LocalContext.current
-    var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
-    var categorySizes by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
-    var largest by remember { mutableStateOf<List<FsItem>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            volumes = FileEngine.volumes(context)
-            val sizes = mutableListOf<Pair<String, Long>>()
-            for ((label, key) in listOf("Images" to "images", "Videos" to "videos", "Audio" to "audio")) {
-                val items = FileEngine.categoryItems(context, key, limit = 5000)
-                if (items.isNotEmpty()) sizes.add(label to items.sumOf { it.size ?: 0 })
-            }
-            categorySizes = sizes
-            largest = FileEngine.categoryItems(context, "large", limit = 20)
-        }
-    }
-    Column(Modifier.fillMaxSize()) {
-        PushedTopBar("Storage", onBack = state.goBack)
-        LazyColumn(state = state.listState("storage"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(volumes) { v ->
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(v.label + if (v.removable) " · removable" else "",
-                            style = MaterialTheme.typography.titleMedium)
-                        Text("${formatSize(v.used)} used · ${formatSize(v.free)} free · ${formatSize(v.total)} total",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(12.dp))
-                        val usedFrac = if (v.total > 0) v.used.toFloat() / v.total else 0f
-                        val mediaFrac = if (v.total > 0 && !v.removable)
-                            (categorySizes.sumOf { it.second }.toFloat() / v.total).coerceAtMost(usedFrac) else 0f
-                        SegmentedBar(listOf(
-                            mediaFrac to MaterialTheme.colorScheme.secondary,
-                            (usedFrac - mediaFrac).coerceAtLeast(0f) to MaterialTheme.colorScheme.primary,
-                            (1f - usedFrac) to MaterialTheme.colorScheme.surfaceVariant,
-                        ))
-                        Spacer(Modifier.height(8.dp))
-                        Text("Media categories are measured from Android's media index. " +
-                            "The rest includes apps and folders FileSpace cannot inspect — shown honestly, not guessed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            if (categorySizes.isNotEmpty()) {
-                item { SectionHeader("Media by type (measured)") }
-                items(categorySizes) { (label, size) ->
-                    SettingsRow(
-                        when (label) {
-                            "Images" -> FsIcons.Image; "Videos" -> FsIcons.Video; else -> FsIcons.Audio
-                        },
-                        label, formatSize(size))
-                }
-            }
-            item { SectionHeader("Coming in Step 4") }
-            items(listOf(
-                "Treemap" to "Size-proportional map of your storage with drill-down",
-                "Duplicate finder" to "Size → partial hash → full hash. Never auto-deletes",
-                "Largest folders, old downloads, empty folders" to "From a real cancellable scan",
-            )) { (t, s) -> SettingsRow(FsIcons.Chart, t, s) }
-            if (largest.isNotEmpty()) {
-                item { SectionHeader("Largest files (100 MB+)") }
-                items(largest) { item ->
-                    FileListRow(item, selected = false, selectionMode = false,
-                        compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
-                        onTap = { state.openItem(item, largest) },
-                        onLongPress = {}, onOverflow = { state.openItem(item, largest) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TransfersScreen(state: AppState) {
-    Column(Modifier.fillMaxSize()) {
-        PushedTopBar("Transfers", onBack = state.goBack)
-        EmptyState(
-            "No transfers yet",
-            "Copy and move inside this phone work today from any folder. " +
-            "The persistent transfer queue for cloud uploads/downloads arrives in Step 3.",
-            actionLabel = "Browse files",
-            onAction = { state.goBack(); state.switchTab(Tab.BROWSE) },
-        )
-    }
-}
+// Storage / Transfer files / FTP / Clean up live in MenuScreens.kt (v0.1.8).
 
 // ---------------- Category / bookmarks / recents lists ----------------
 
@@ -727,7 +809,12 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
         granted = hasMediaPermission(context)
     }
     LaunchedEffect(category.key, granted) {
-        val fresh = withContext(Dispatchers.IO) { FileEngine.categoryItems(context, category.key) }
+        val job = coroutineContext[Job]
+        val fresh = withContext(Dispatchers.IO) {
+            FileEngine.categoryItems(context, category.key,
+                isCancelled = { job?.isActive != true })
+        }
+        ensureActive()
         state.categoryCache[category.key] = fresh; items = fresh
     }
     Column(Modifier.fillMaxSize()) {
@@ -844,34 +931,49 @@ fun SearchScreen(state: AppState) {
 
     fun runSearch() {
         job?.cancel()
-        if (query.isBlank() && kindFilter == null) { results = null; return }
+        if (query.isBlank() && kindFilter == null) { results = null; searching = false; return }
         searching = true
+        val q = query; val kind = kindFilter
         job = state.scope.launch {
             kotlinx.coroutines.delay(300) // debounce typing
-            val filter = SearchFilter(query = query, kind = kindFilter)
-            val roots = FileEngine.volumes(context).map { File(it.path) }
+            val self = coroutineContext[Job]
+            val cancelled = { self?.isActive != true }
+            val filter = SearchFilter(query = q, kind = kind)
+            val roots = withContext(Dispatchers.IO) {
+                FileEngine.volumes(context).map { File(it.path) } }
+            // Cancellation is wired INTO the walk (Batch D): typing
+            // again or leaving stops the IO scan, not just the UI job.
             val (found, trunc) = withContext(Dispatchers.IO) {
-                FileEngine.searchLocal(roots, filter, state.settings.showHidden)
+                FileEngine.searchLocal(roots, filter, state.settings.showHidden,
+                    isCancelled = cancelled)
             }
-            // Also search media categories by name (works without all-files access).
+            if (cancelled()) return@launch
             val media = withContext(Dispatchers.IO) {
-                listOf("images", "videos", "audio", "documents")
-                    .flatMap { FileEngine.categoryItems(context, it, limit = 1000) }
-                    .filter { filter.matches(it) }
+                val acc = mutableListOf<FsItem>()
+                for (key in listOf("images", "videos", "audio", "documents")) {
+                    if (cancelled()) break
+                    acc += FileEngine.categoryItems(context, key, limit = 1000,
+                        isCancelled = cancelled).filter { filter.matches(it) }
+                }
+                acc
             }
+            if (cancelled()) return@launch
             results = (found + media).distinctBy { it.name + (it.size ?: 0) }
                 .sortedBy { it.name.lowercase() }
-            state.searchCacheQuery = query; state.searchCacheKind = kindFilter
+            state.searchCacheQuery = q; state.searchCacheKind = kind
             state.searchCacheResults = results
             truncated = trunc
             searching = false
-            if (query.isNotBlank()) {
-                val newList = (listOf(query.trim()) + state.recentSearches).distinct().take(20)
+            if (q.isNotBlank()) {
+                val newList = (listOf(q.trim()) + state.recentSearches).distinct().take(20)
                 state.recentSearches = newList
                 state.store.saveRecentSearches(newList)
             }
         }
     }
+
+    // Leaving search cancels the scan for real.
+    DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -947,6 +1049,18 @@ fun SearchScreen(state: AppState) {
                 }
                 }
             }
+        }
+        // Thumb-zone clear/cancel, lifted above the keyboard.
+        Box(Modifier.imePadding()) {
+            BottomActionBar(listOf(
+                BottomAction(FsIcons.Close, "Clear",
+                    enabled = query.isNotEmpty() || results != null) {
+                    job?.cancel(); query = ""; results = null; searching = false
+                },
+                BottomAction(FsIcons.Back, "Cancel search") {
+                    job?.cancel(); state.goBack()
+                },
+            ))
         }
     }
 }
@@ -1121,6 +1235,15 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                 SettingsRow(FsIcons.Doc, "Open-source licences", onClick = { showLicences = true })
             }
         }
+        // Front actions: the three things people open Settings for,
+        // in thumb reach instead of buried down the list.
+        BottomActionBar(listOf(
+            BottomAction(FsIcons.Refresh, "Updates") { onCheckUpdate() },
+            BottomAction(FsIcons.Cloud, "Add cloud") {
+                state.openRoute(Route.AddCloud) },
+            BottomAction(FsIcons.Trash, "Recycle Bin") {
+                state.openRoute(Route.RecycleBin) },
+        ))
     }
 
     if (showTheme) {

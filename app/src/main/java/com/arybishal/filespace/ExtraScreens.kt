@@ -35,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,22 +69,36 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                     Icon(FsIcons.More, contentDescription = "More", modifier = Modifier.size(22.dp))
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("Cloud") },
-                        leadingIcon = { Icon(FsIcons.Cloud, null) },
-                        onClick = { menuOpen = false; state.openRoute(Route.Cloud) })
-                    DropdownMenuItem(text = { Text("Storage") },
-                        leadingIcon = { Icon(FsIcons.Storage, null) },
-                        onClick = { menuOpen = false; state.openRoute(Route.Storage) })
-                    DropdownMenuItem(text = { Text("Recycle Bin") },
-                        leadingIcon = { Icon(FsIcons.Trash, null) },
-                        onClick = { menuOpen = false; state.openRoute(Route.RecycleBin) })
-                    DropdownMenuItem(text = { Text("Transfers") },
-                        leadingIcon = { Icon(FsIcons.Swap, null) },
-                        onClick = { menuOpen = false; state.openRoute(Route.Transfers) })
-                    DropdownMenuItem(text = { Text("Settings") },
-                        leadingIcon = { Icon(FsIcons.Settings, null) },
-                        onClick = { menuOpen = false; state.openRoute(Route.Settings) })
+                // Reference menu (user screenshot 2026-12-25): rounded
+                // card, plain compact rows, exact order FTP / Transfer
+                // files / Storage / Clean up / Settings, then Cloud and
+                // Recycle Bin kept reachable below a divider.
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.widthIn(min = 220.dp),
+                ) {
+                    @Composable
+                    fun menuRow(label: String, route: Route) {
+                        DropdownMenuItem(
+                            text = { Text(label, fontSize = 16.sp) },
+                            contentPadding = PaddingValues(
+                                horizontal = 20.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 52.dp),
+                            onClick = { menuOpen = false; state.openRoute(route) })
+                    }
+                    menuRow("FTP", Route.Ftp)
+                    menuRow("Transfer files", Route.Transfers)
+                    menuRow("Storage", Route.Storage)
+                    menuRow("Clean up", Route.Cleanup)
+                    menuRow("Settings", Route.Settings)
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant)
+                    menuRow("Cloud", Route.Cloud)
+                    menuRow("Recycle Bin", Route.RecycleBin)
                 }
             }
         }
@@ -101,7 +118,10 @@ fun CategoryCard(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
                  color: Color, count: Int?, locked: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.98f else 1f, tween(120), label = "tilePress")
+    val animate = rememberAnimationsEnabled()
+    val scale by animateFloatAsState(
+        if (pressed && animate) 0.98f else 1f,
+        tween(if (animate) 120 else 0), label = "tilePress")
     Row(
         Modifier.fillMaxWidth().height(64.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -212,67 +232,131 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
     val trashable = items.filter { isTrashable(it) }
     val permanent = items.filterNot { isTrashable(it) }
     var busy by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     // MediaStore-owned items: system delete-consent flow (API 30+).
     var pendingMedia by remember { mutableStateOf<List<FsItem>>(emptyList()) }
+    var pendingResults by remember { mutableStateOf<List<OpItemResult>>(emptyList()) }
     val deleteRequestLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val done = result.resultCode == Activity.RESULT_OK
-        state.snackbar(if (done) "Deleted ${pendingMedia.size} item(s) permanently"
-                       else "Delete cancelled — nothing was deleted")
-        pendingMedia = emptyList()
+        val mediaResults = pendingMedia.map { item ->
+            if (done) OpItemResult(item.name, OpItemStatus.SUCCEEDED, "deleted permanently")
+            else OpItemResult(item.name, OpItemStatus.SKIPPED,
+                "system delete consent was declined — nothing was deleted")
+        }
+        state.scope.launch {
+            withContext(Dispatchers.IO) { mediaResults.forEach { state.journalItemResult(it) } }
+            state.finishOperation(
+                OpReport("Delete", pendingResults + mediaResults),
+                "Deleted ${pendingMedia.size} item(s) permanently")
+        }
+        pendingMedia = emptyList(); pendingResults = emptyList()
+        items.forEach { state.invalidateItemCaches(it.id) }
         onDone()
     }
 
     fun runDelete() {
+        if (state.operationRunning) {
+            state.snackbar("Another operation is already running — cancel it first.")
+            return
+        }
+        haptics.performHapticFeedback(
+            androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
         busy = true
         state.scope.launch {
-            val messages = mutableListOf<String>()
+            val results = mutableListOf<OpItemResult>()
+            val notes = mutableListOf<String>()
+            var cancelled = false
             withContext(Dispatchers.IO) {
-                var trashed = 0; val trashFailed = mutableListOf<String>()
+                state.beginOperation("Deleting", items.map {
+                    JournalItem(it.name, it.id,
+                        if (isTrashable(it)) "Recycle Bin" else "permanent delete")
+                })
+                val totalBytes = items.sumOf { FileEngine.itemSizeInfo(context, it).first ?: 0L }
+                var doneBytes = 0L; var itemsDone = 0
+                val started = System.currentTimeMillis()
+                fun emit(name: String) = state.updateProgress(OpProgress(
+                    "Deleting", doneBytes, totalBytes, name, itemsDone, items.size, started))
                 for (item in trashable) {
-                    if (Trash.moveToTrash(context, item) != null) trashed++
-                    else trashFailed.add(item.name)
+                    if (state.opCancelRequested) {
+                        cancelled = true
+                        val r = OpItemResult(item.name, OpItemStatus.CANCELLED,
+                            "cancelled before it started — left untouched")
+                        results.add(r); state.journalItemResult(r); itemsDone++; continue
+                    }
+                    state.journalItemStarted(item.name); emit(item.name)
+                    val base = doneBytes
+                    val entry = Trash.moveToTrash(context, item,
+                        isCancelled = { state.opCancelRequested },
+                        onBytes = { n -> doneBytes = base + n; emit(item.name) })
+                    val r = when {
+                        entry != null -> OpItemResult(item.name, OpItemStatus.SUCCEEDED,
+                            "in Recycle Bin — permanently deleted after 7 days")
+                        state.opCancelRequested -> {
+                            cancelled = true
+                            OpItemResult(item.name, OpItemStatus.CANCELLED,
+                                "cancelled — original left untouched, partial bin copy removed")
+                        }
+                        else -> OpItemResult(item.name, OpItemStatus.FAILED,
+                            "could not move to Recycle Bin — left untouched")
+                    }
+                    if (entry != null) doneBytes = base + entry.size
+                    results.add(r); state.journalItemResult(r); itemsDone++; emit(item.name)
                 }
-                if (trashed > 0) messages.add(
-                    "Moved $trashed item(s) to Recycle Bin — permanently deleted after 7 days")
-                if (trashFailed.isNotEmpty()) messages.add(
-                    "Could not move to Recycle Bin (left untouched): ${trashFailed.joinToString(", ")}")
                 val pathPermanent = permanent.filterNot { it.id.startsWith("content://") }
                 if (pathPermanent.isNotEmpty()) {
-                    val r = FileEngine.delete(context, pathPermanent)
-                    if (r.succeeded > 0) messages.add("Permanently deleted ${r.succeeded} item(s)")
-                    if (r.failed.isNotEmpty()) messages.add(
-                        "Could not delete: ${r.failed.joinToString(", ")}")
+                    val r = FileEngine.delete(context, pathPermanent,
+                        onProgress = { state.updateProgress(it) },
+                        isCancelled = { state.opCancelRequested },
+                        onItemStart = { state.journalItemStarted(it.name) },
+                        onItemResult = { state.journalItemResult(it) })
+                    results.addAll(r.items)
+                    if (r.cancelled) cancelled = true
                 }
             }
             val media = permanent.filter { it.id.startsWith("content://") }
-            if (media.isNotEmpty() && Build.VERSION.SDK_INT >= 30) {
-                pendingMedia = media
+            if (media.isNotEmpty() && Build.VERSION.SDK_INT >= 30 && !state.opCancelRequested) {
+                pendingMedia = media; pendingResults = results
                 val pending = runCatching {
                     MediaStore.createDeleteRequest(
                         context.contentResolver, media.map { Uri.parse(it.id) })
                 }.getOrNull()
                 if (pending != null) {
-                    messages.forEach { state.snackbar(it) }
+                    // Progress dialog closes; system consent takes over.
+                    state.opProgress = null
                     deleteRequestLauncher.launch(
                         IntentSenderRequest.Builder(pending.intentSender).build())
                     busy = false
                     return@launch
                 }
             } else if (media.isNotEmpty()) {
-                var ok = 0
                 withContext(Dispatchers.IO) {
                     for (item in media) {
-                        ok += runCatching {
+                        state.journalItemStarted(item.name)
+                        val ok = !state.opCancelRequested && runCatching {
                             context.contentResolver.delete(Uri.parse(item.id), null, null)
-                        }.getOrDefault(0)
+                        }.getOrDefault(0) > 0
+                        val r = when {
+                            ok -> OpItemResult(item.name, OpItemStatus.SUCCEEDED,
+                                "deleted permanently")
+                            state.opCancelRequested -> OpItemResult(item.name,
+                                OpItemStatus.CANCELLED, "cancelled before it started")
+                            else -> OpItemResult(item.name, OpItemStatus.FAILED,
+                                "Android would not delete this item from here")
+                        }
+                        results.add(r); state.journalItemResult(r)
                     }
                 }
-                messages.add(if (ok > 0) "Permanently deleted $ok item(s)"
-                             else "Android would not delete these items from here")
             }
             busy = false
-            messages.forEach { state.snackbar(it) }
+            val trashed = results.count {
+                it.status == OpItemStatus.SUCCEEDED && it.reason?.startsWith("in Recycle") == true }
+            items.forEach { state.invalidateItemCaches(it.id) }
+            state.finishOperation(
+                OpReport("Delete", results, notes, cancelled),
+                if (trashed > 0 && trashed == results.size)
+                    "Moved $trashed item(s) to Recycle Bin — permanently deleted after 7 days"
+                else "Deleted ${results.count { it.status == OpItemStatus.SUCCEEDED }} item(s)")
             onDone()
         }
     }
@@ -303,6 +387,13 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
                         color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(10.dp))
+                val knownBytes = items.mapNotNull { it.size }.sum()
+                if (knownBytes > 0) Text(
+                    "Total size: ${formatSize(knownBytes)}" +
+                    if (items.any { it.size == null }) " (folders counted when moved)" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
                 Text(items.take(5).joinToString("\n") { "• ${it.name}" } +
                     if (items.size > 5) "\n• …and ${items.size - 5} more" else "",
                     style = MaterialTheme.typography.bodySmall,
@@ -396,9 +487,12 @@ fun RecentHomeScreen(state: AppState) {
     // Reload on first show and every foreground resume, so a file just
     // added to the device appears first without restarting the app.
     LaunchedEffect(state.resumeTick, mediaGranted) {
+        val job = coroutineContext[Job]
+        val cancelled = { job?.isActive != true }
         withContext(Dispatchers.IO) {
             volumes = FileEngine.volumes(context)
-            recent = FileEngine.recentFiles(context, limit = 10)
+            recent = FileEngine.recentFiles(context, limit = 10,
+                isCancelled = cancelled)
             state.recentCache = recent
             val entries = Trash.entries(context)
             binCount = entries.size; binSize = entries.sumOf { it.size }
@@ -529,7 +623,11 @@ fun RecentAllScreen(state: AppState) {
     var recent by remember { mutableStateOf(state.recentAllCache) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
     LaunchedEffect(state.resumeTick) {
-        recent = withContext(Dispatchers.IO) { FileEngine.recentFiles(context, limit = 300) }
+        val job = coroutineContext[Job]
+        recent = withContext(Dispatchers.IO) {
+            FileEngine.recentFiles(context, limit = 300,
+                isCancelled = { job?.isActive != true }) }
+        ensureActive()
         state.recentAllCache = recent
     }
     Column(Modifier.fillMaxSize()) {
@@ -611,6 +709,21 @@ fun BrowseScreen(state: AppState) {
                 }
             }
             binCount = Trash.entries(context).size
+            // Child counts lazily, after the list is shown (Batch D).
+            val root = rootItems
+            if (root != null) {
+                FileEngine.fillChildCounts(root) { updates ->
+                    state.scope.launch {
+                        val current = rootItems ?: return@launch
+                        val merged = current.map { item ->
+                            updates[item.id]?.let {
+                                item.copy(childCount = it) } ?: item
+                        }
+                        rootItems = merged
+                        state.browseCache = merged
+                    }
+                }
+            }
         }
     }
     val firstKeys = listOf("documents", "images", "videos", "audio")
@@ -758,6 +871,19 @@ fun BrowseScreen(state: AppState) {
                     else "$binCount item(s) · auto-deleted after 7 days",
                     onClick = { state.openRoute(Route.RecycleBin) })
             }
+            if (state.bookmarks.isNotEmpty()) {
+                item { SectionHeader("Favorites", "See all") {
+                    state.openRoute(Route.AllBookmarks) } }
+                items(state.bookmarks.take(5), key = { "fav:" + it.itemId }) { b ->
+                    SettingsRow(FsIcons.Star, b.label,
+                        if (b.isFolder) "Folder" else "File",
+                        onClick = {
+                            state.openItem(
+                                FsItem(b.itemId, b.label, b.isFolder,
+                                    placeId = b.placeId), emptyList())
+                        })
+                }
+            }
         }
     }
     if (showSortSheet) {
@@ -803,8 +929,10 @@ fun BrowseScreen(state: AppState) {
                     if (err != null) { error = err; return@Button }
                     state.scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            FileEngine.createFolder(
-                                FileEngine.Dest.Path(internalRoot), name.trim())
+                            val dest = FileEngine.Dest.Path(internalRoot)
+                            val r = FileEngine.createFolder(dest, name.trim())
+                            if (r == null) FileEngine.scanCreated(context, dest, name.trim())
+                            r
                         }
                         if (result == null) {
                             showNewFolder = false
@@ -827,6 +955,7 @@ fun BrowseScreen(state: AppState) {
 fun RecycleBinScreen(state: AppState) {
     val context = LocalContext.current
     var entries by remember { mutableStateOf<List<TrashEntry>?>(null) }
+    var binDirPath by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmPermanent by remember { mutableStateOf<Set<String>?>(null) }
     var confirmEmpty by remember { mutableStateOf(false) }
@@ -836,7 +965,11 @@ fun RecycleBinScreen(state: AppState) {
     fun reload() {
         state.scope.launch {
             entries = withContext(Dispatchers.IO) {
+                Trash.recoverOrphans(context)
                 Trash.purgeExpired(context) // purge on bin open
+                // binDir does mkdirs/.nomedia IO: resolved here once,
+                // never per bin row in composition (Batch C).
+                binDirPath = Trash.binDir(context).absolutePath
                 Trash.entries(context)
             }
         }
@@ -844,26 +977,87 @@ fun RecycleBinScreen(state: AppState) {
     LaunchedEffect(Unit) { reload() }
 
     fun restore(list: List<TrashEntry>, conflict: ConflictAction) {
+        if (state.operationRunning) {
+            state.snackbar("Another operation is already running — cancel it first.")
+            return
+        }
         busy = true
         state.scope.launch {
-            var restored = 0; var skipped = 0; var failed = 0
-            var fallbackNote: String? = null
+            val results = mutableListOf<OpItemResult>()
+            val notes = mutableListOf<String>()
+            var cancelled = false
             withContext(Dispatchers.IO) {
+                state.beginOperation("Restoring", list.map {
+                    JournalItem(it.name, "Recycle Bin",
+                        it.originalPath ?: it.originalParentUri ?: "Download")
+                })
+                val totalBytes = list.sumOf { it.size }
+                var doneBytes = 0L; var itemsDone = 0
+                val started = System.currentTimeMillis()
+                fun emit(name: String) = state.updateProgress(OpProgress(
+                    "Restoring", doneBytes, totalBytes, name, itemsDone, list.size, started))
                 for (e in list) {
-                    when (Trash.restore(context, e, conflict) { fallbackNote = it }) {
-                        Trash.RestoreResult.RESTORED -> restored++
-                        Trash.RestoreResult.SKIPPED -> skipped++
-                        Trash.RestoreResult.FAILED -> failed++
+                    if (state.opCancelRequested) {
+                        cancelled = true
+                        val r = OpItemResult(e.name, OpItemStatus.CANCELLED,
+                            "cancelled before it started — still in the bin")
+                        results.add(r); state.journalItemResult(r); itemsDone++; continue
                     }
+                    state.journalItemStarted(e.name); emit(e.name)
+                    var fallbackNote: String? = null
+                    val base = doneBytes
+                    val outcome = Trash.restore(context, e, conflict,
+                        onFallback = { fallbackNote = it },
+                        isCancelled = { state.opCancelRequested },
+                        onBytes = { n -> doneBytes = base + n; emit(e.name) })
+                    val r = when (outcome) {
+                        Trash.RestoreResult.RESTORED -> {
+                            doneBytes = base + e.size
+                            OpItemResult(e.name, OpItemStatus.SUCCEEDED,
+                                fallbackNote?.let { "original folder was gone — restored to $it" })
+                        }
+                        Trash.RestoreResult.SKIPPED ->
+                            OpItemResult(e.name, OpItemStatus.SKIPPED,
+                                "a file with this name is already there")
+                        Trash.RestoreResult.FAILED -> if (state.opCancelRequested) {
+                            cancelled = true
+                            OpItemResult(e.name, OpItemStatus.CANCELLED,
+                                "cancelled — still in the bin")
+                        } else OpItemResult(e.name, OpItemStatus.FAILED,
+                            "could not restore — still in the bin")
+                    }
+                    results.add(r); state.journalItemResult(r); itemsDone++; emit(e.name)
                 }
             }
             busy = false; selection = emptySet()
-            state.snackbar(buildString {
-                append("Restored $restored item(s)")
-                if (skipped > 0) append(", skipped $skipped")
-                if (failed > 0) append(", failed $failed")
-                fallbackNote?.let { append(". Original folder was gone, restored to $it") }
-            })
+            val restored = results.count { it.status == OpItemStatus.SUCCEEDED }
+            state.finishOperation(OpReport("Restore", results, notes, cancelled),
+                "Restored $restored item(s)")
+            reload()
+        }
+    }
+
+    fun deleteBinPermanently(ids: Set<String>, emptyBin: Boolean) {
+        if (state.operationRunning) {
+            state.snackbar("Another operation is already running — cancel it first.")
+            return
+        }
+        val targets = (entries ?: emptyList()).filter { it.id in ids }
+        state.scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                state.beginOperation("Deleting permanently", targets.map {
+                    JournalItem(it.name, "Recycle Bin", "permanent delete")
+                })
+                Trash.deletePermanentlyOp(context, ids,
+                    onProgress = { state.updateProgress(it) },
+                    isCancelled = { state.opCancelRequested },
+                    onItemStart = { state.journalItemStarted(it.name) },
+                    onItemResult = { state.journalItemResult(it) })
+            }
+            selection = emptySet()
+            state.finishOperation(result.report("Delete permanently"),
+                if (emptyBin) "Recycle Bin emptied (${result.succeeded} item(s))"
+                else "Permanently deleted ${result.succeeded} item(s)")
             reload()
         }
     }
@@ -875,42 +1069,22 @@ fun RecycleBinScreen(state: AppState) {
             subtitle = list?.let {
                 "${it.size} item(s) · ${formatSize(it.sumOf { e -> e.size })} · auto-delete after 7 days"
             },
-            onBack = state.goBack,
-            actions = {
-                if (!list.isNullOrEmpty()) {
-                    IconButton(onClick = { confirmEmpty = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(FsIcons.Trash, contentDescription = "Empty Recycle Bin")
-                    }
-                }
-            })
-        if (selection.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { selection = emptySet() }, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.Close, contentDescription = "Clear selection")
-                }
-                Text("${selection.size} selected", fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f))
-                TextButton(onClick = { restoreConflict = selectedEntries }, enabled = !busy) {
-                    Text("Restore")
-                }
-                TextButton(onClick = { confirmPermanent = selection }, enabled = !busy) {
-                    Text("Delete permanently", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        }
+            onBack = state.goBack)
         when {
-            list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            list == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
             list.isEmpty() -> EmptyState("Recycle Bin is empty",
                 "Files you delete in FileSpace stay here for 7 days, then are " +
                 "permanently deleted automatically. Uninstalling FileSpace also " +
                 "removes the bin.")
-            else -> LazyColumn(state = state.listState("recycle-bin"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            else -> LazyColumn(state = state.listState("recycle-bin"), modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(list, key = { it.id }) { entry ->
                     val item = FsItem(
-                        id = File(Trash.binDir(context), entry.storedName).absolutePath,
+                        id = binDirPath?.let { dirPath ->
+                            safeChildFile(File(dirPath), entry.storedName)
+                                ?.absolutePath
+                        } ?: entry.storedName,
                         name = entry.name, isFolder = entry.isFolder, size = entry.size,
                         modifiedAt = entry.deletedAt, placeId = "trash")
                     Column {
@@ -947,6 +1121,40 @@ fun RecycleBinScreen(state: AppState) {
                 }
             }
         }
+    // Front actions in thumb reach: selection Restore/Delete, or
+    // Empty bin when nothing is selected. Per-row Restore/Delete
+    // stay on each row for single items.
+    if (!list.isNullOrEmpty()) {
+        Column {
+            if (selection.isNotEmpty()) {
+                AnimatedBottomBar(visible = true) {
+                    BottomActionBar(
+                        leadingText = "${selection.size}",
+                        actions = listOf(
+                            BottomAction(FsIcons.RestoreFromTrash, "Restore",
+                                enabled = !busy) {
+                                restoreConflict = selectedEntries },
+                            BottomAction(FsIcons.SelectAll, "Select all") {
+                                selection = list.map { it.id }.toSet() },
+                            BottomAction(FsIcons.Close, "Clear") {
+                                selection = emptySet() },
+                            BottomAction(FsIcons.Trash, "Delete",
+                                destructive = true, enabled = !busy) {
+                                confirmPermanent = selection },
+                        ))
+                }
+            } else {
+                BottomActionBar(listOf(
+                    BottomAction(FsIcons.SelectAll, "Select all") {
+                        selection = list.map { it.id }.toSet() },
+                    BottomAction(FsIcons.Trash,
+                        "Empty bin (${formatSize(list.sumOf { it.size })})",
+                        destructive = true, enabled = !busy) {
+                        confirmEmpty = true },
+                ))
+            }
+        }
+    }
     }
     restoreConflict?.let { toRestore ->
         AlertDialog(
@@ -980,14 +1188,7 @@ fun RecycleBinScreen(state: AppState) {
             confirmButton = {
                 Button(onClick = {
                     confirmPermanent = null
-                    state.scope.launch {
-                        val done = withContext(Dispatchers.IO) {
-                            Trash.deletePermanently(context, ids)
-                        }
-                        selection = emptySet()
-                        state.snackbar("Permanently deleted $done item(s)")
-                        reload()
-                    }
+                    deleteBinPermanently(ids, emptyBin = false)
                 }, colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError),
@@ -1008,15 +1209,8 @@ fun RecycleBinScreen(state: AppState) {
             confirmButton = {
                 Button(onClick = {
                     confirmEmpty = false
-                    state.scope.launch {
-                        val ids = (list ?: emptyList()).map { it.id }.toSet()
-                        val done = withContext(Dispatchers.IO) {
-                            Trash.deletePermanently(context, ids)
-                        }
-                        selection = emptySet()
-                        state.snackbar("Recycle Bin emptied ($done item(s))")
-                        reload()
-                    }
+                    deleteBinPermanently((list ?: emptyList()).map { it.id }.toSet(),
+                        emptyBin = true)
                 }, colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError),

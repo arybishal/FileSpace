@@ -26,8 +26,8 @@ android {
         applicationId = appId
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 9
+        versionName = "0.1.8"
     }
     signingConfigs {
         if (hasReleaseKeystore) {
@@ -44,8 +44,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // No debug-signing fallback (Batch C): without the
+            // dedicated keystore a release build fails loudly below
+            // instead of silently producing a wrong-key APK that
+            // would not install over user installs.
             signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release")
-                            else signingConfigs.getByName("debug")
+                            else null
         }
     }
     lint { checkReleaseBuilds = false; abortOnError = false }
@@ -72,3 +76,19 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 tasks.withType<JavaCompile>().configureEach { options.isFork = false }
+
+// Release packaging without the dedicated keystore is a hard error;
+// debug builds and unit-test compiles are unaffected.
+gradle.taskGraph.whenReady {
+    val releasePackaging = allTasks.any {
+        it.name.matches(Regex("(assemble|bundle|package).*Release.*"))
+    }
+    if (releasePackaging && !hasReleaseKeystore) {
+        throw GradleException(
+            "FileSpace release build refused: dedicated release keystore " +
+            "is missing (keystore/keystore.properties + store file). " +
+            "Refusing to fall back to debug signing — a wrong-key APK " +
+            "would not install over existing installs. Restore the " +
+            "private keystore backup, or build the debug variant.")
+    }
+}

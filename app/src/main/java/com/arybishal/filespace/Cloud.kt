@@ -44,11 +44,38 @@ data class RemoteItem(
 
 class CloudException(message: String) : Exception(message)
 
+/**
+ * Why [serverUrl] cannot be used, or null if it is an acceptable
+ * https server URL (a bare host is accepted and upgraded to https).
+ * Plain http is refused outright — no localhost exception — so Basic
+ * credentials are never sent in cleartext (Batch C). Credentials
+ * embedded in the URL are refused too.
+ */
+fun webDavServerUrlProblem(serverUrl: String): String? {
+    val raw = serverUrl.trim()
+    if (raw.isEmpty()) return "Server URL is needed."
+    val lower = raw.lowercase()
+    if (lower.startsWith("http://")) return "Plain http:// servers are refused: " +
+        "your password would travel unencrypted. Use the https:// address of your server."
+    val withScheme = if (lower.startsWith("https://")) raw
+        else if ("://" in raw) return "Only https:// server URLs are supported."
+        else "https://$raw"
+    val url = runCatching { URL(withScheme) }.getOrNull()
+        ?: return "That server URL could not be understood. Example: https://cloud.example.com"
+    if (url.protocol != "https") return "Only https:// server URLs are supported."
+    if (url.host.isNullOrBlank()) return "That server URL has no host. Example: https://cloud.example.com"
+    if (!url.userInfo.isNullOrBlank())
+        return "Remove the username/password from the server URL and use the fields below."
+    return null
+}
+
 /** Root WebDAV URL for a provider. Nextcloud/ownCloud: server base +
- *  /remote.php/dav/files/<user>/ unless a DAV path was given directly. */
+ *  /remote.php/dav/files/<user>/ unless a DAV path was given directly.
+ *  Throws [CloudException] for http / non-https / malformed URLs. */
 fun webDavRootUrl(provider: CloudProvider, serverUrl: String, username: String): String {
+    webDavServerUrlProblem(serverUrl)?.let { throw CloudException(it) }
     var base = serverUrl.trim()
-    if (!base.startsWith("http://") && !base.startsWith("https://")) base = "https://$base"
+    if (!base.lowercase().startsWith("https://")) base = "https://$base"
     base = base.trimEnd('/')
     if (provider == CloudProvider.WEBDAV) return "$base/"
     if (base.contains("/remote.php/dav") || base.contains("/remote.php/webdav")) return "$base/"
@@ -56,10 +83,67 @@ fun webDavRootUrl(provider: CloudProvider, serverUrl: String, username: String):
     return "$base/remote.php/dav/files/$user/"
 }
 
-/** Join a remote child name onto a folder URL, encoding the segment. */
+/** Join a remote child name onto a folder URL, encoding the segment.
+ *  The name is sanitised first: a picker/server name can never add
+ *  path components to the request URL. */
 fun remoteChildUrl(folderUrl: String, name: String): String {
-    val seg = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+    val seg = URLEncoder.encode(safeChildName(name), "UTF-8").replace("+", "%20")
     return folderUrl.trimEnd('/') + "/" + seg
+}
+
+/**
+ * Host/scheme/port pinning for server-supplied hrefs (Batch C).
+ * Resolves [href] against the account [rootUrl] and returns the
+ * absolute URL only when it stays on the exact same https origin
+ * (scheme + host + effective port) as the account root. Absolute
+ * hrefs to another host, http downgrades, different ports,
+ * protocol-relative host changes, embedded credentials and malformed
+ * hrefs return null — the caller must refuse them and never attach
+ * the Authorization header. Relative hrefs resolve inside the root
+ * path; dot segments are normalised and cannot escape above "/".
+ */
+fun pinnedWebDavUrl(rootUrl: String, href: String): String? {
+    val root = runCatching { URL(rootUrl.trim()) }.getOrNull() ?: return null
+    if (root.protocol != "https" || root.host.isNullOrBlank() ||
+        !root.userInfo.isNullOrBlank()) return null
+    fun effectivePort(u: URL): Int = if (u.port > 0) u.port else u.defaultPort
+    val raw = href.trim()
+    if (raw.isEmpty() || raw.any { it.code < 0x20 || it == ' ' }) return null
+    val resolved: URL = when {
+        raw.startsWith("//") ->
+            runCatching { URL("https:$raw") }.getOrNull() ?: return null
+        "://" in raw ->
+            runCatching { URL(raw) }.getOrNull() ?: return null
+        raw.startsWith("/") ->
+            runCatching { URL(root, raw) }.getOrNull() ?: return null
+        else -> {
+            // Relative to the root folder path, dot segments normalised.
+            val basePath = root.path.ifEmpty { "/" }
+            val dir = if (basePath.endsWith("/")) basePath
+                else basePath.substringBeforeLast('/') + "/"
+            val segments = mutableListOf<String>()
+            for (seg in (dir + raw.substringBefore('?').substringBefore('#')).split('/')) {
+                when (seg) {
+                    "", "." -> Unit
+                    ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+                    else -> segments.add(seg)
+                }
+            }
+            val path = "/" + segments.joinToString("/") +
+                if (raw.substringBefore('?').endsWith("/")) "/" else ""
+            val query = raw.substringAfter('?', "").substringBefore('#')
+            runCatching {
+                URL(root.protocol, root.host, root.port,
+                    path + if (query.isNotEmpty()) "?$query" else "")
+            }.getOrNull() ?: return null
+        }
+    }
+    if (resolved.protocol != "https") return null
+    if (!resolved.host.equals(root.host, ignoreCase = true)) return null
+    if (effectivePort(resolved) != effectivePort(root)) return null
+    if (!resolved.userInfo.isNullOrBlank()) return null
+    if (!resolved.ref.isNullOrBlank()) return null
+    return resolved.toString()
 }
 
 fun parseWebDavDate(raw: String?): Long? {
@@ -211,7 +295,15 @@ fun newAccountId(): String = UUID.randomUUID().toString()
 class WebDavClient(private val account: CloudAccount, private val password: String) {
 
     private fun connect(url: String, method: String): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
+        // Pinning gate: credentials are attached only after the URL
+        // is proven to be the account's own https origin. A server
+        // href pointing elsewhere (or an old http account) is refused
+        // here, before any header is set.
+        val pinned = pinnedWebDavUrl(account.rootUrl, url) ?: throw CloudException(
+            "Refused: this address is not on your server's https origin " +
+            "(${account.rootUrl}). Your password was not sent. " +
+            "If this account uses http://, remove it and add the https:// address.")
+        val conn = URL(pinned).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 20_000
         conn.readTimeout = 60_000
@@ -223,13 +315,6 @@ class WebDavClient(private val account: CloudAccount, private val password: Stri
         return conn
     }
 
-    private fun absolute(href: String): String =
-        if (href.startsWith("http://") || href.startsWith("https://")) href
-        else {
-            val root = URL(account.rootUrl)
-            "${root.protocol}://${root.host}" +
-                (if (root.port > 0) ":${root.port}" else "") + href
-        }
 
     private fun check(conn: HttpURLConnection, okCodes: Set<Int>) {
         val code = try {
@@ -267,16 +352,54 @@ class WebDavClient(private val account: CloudAccount, private val password: Stri
             </d:prop></d:propfind>""".toByteArray(Charsets.UTF_8)
         conn.outputStream.use { it.write(body) }
         check(conn, setOf(207, 200))
-        val xml = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        // Bounded: a hostile/huge PROPFIND body cannot OOM the app.
+        val read = conn.inputStream.use { readBounded(it, 8 * 1024 * 1024) }
+        if (read.truncated) throw CloudException(
+            "This folder listing is too large to load safely (over 8 MB). Open a subfolder instead.")
+        val xml = read.bytes.toString(Charsets.UTF_8)
         val selfPath = runCatching { URL(folderUrl).path }.getOrDefault(folderUrl)
-        return parsePropfind(xml, selfPath).map { it.copy(href = absolute(it.href)) }
+        val parsed = parsePropfind(xml, selfPath)
+        val pinned = parsed.mapNotNull { item ->
+            pinnedWebDavUrl(folderUrl, item.href)?.let { item.copy(href = it) }
+        }
+        if (pinned.size != parsed.size) throw CloudException(
+            "The server returned ${parsed.size - pinned.size} link(s) pointing " +
+            "outside its own https address. They were refused and your " +
+            "password was not sent to them.")
+        return pinned
     }
 
+    /** Download to [dest] via a temp file in the same folder, renamed
+     *  into place only when complete (and size-verified when the
+     *  server reported a size). Partial temps are always cleaned. */
     fun download(item: RemoteItem, dest: File) {
         val conn = connect(item.href, "GET")
         check(conn, setOf(200))
-        conn.inputStream.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+        val parent = dest.absoluteFile.parentFile
+            ?: throw CloudException("Download destination is not available.")
+        parent.mkdirs()
+        val temp = newTempFileIn(parent, ".filespace-dl-")
+        try {
+            var copied = 0L
+            conn.inputStream.use { input ->
+                temp.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        output.write(buf, 0, n); copied += n
+                    }
+                    output.flush()
+                }
+            }
+            if (item.size != null && copied != item.size) throw CloudException(
+                "Download incomplete ($copied of ${item.size} bytes) — nothing was saved.")
+            if (dest.exists()) dest.delete()
+            if (!temp.renameTo(dest)) {
+                temp.copyTo(dest, overwrite = true); temp.delete()
+            }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
         }
     }
 
@@ -296,8 +419,11 @@ class WebDavClient(private val account: CloudAccount, private val password: Stri
 
     fun rename(item: RemoteItem, newName: String) {
         val parent = item.href.trimEnd('/').substringBeforeLast('/') + "/"
+        val destination = pinnedWebDavUrl(
+            account.rootUrl, remoteChildUrl(parent, newName))
+            ?: throw CloudException("Refused: rename destination is outside your server.")
         val conn = connect(item.href, "MOVE")
-        conn.setRequestProperty("Destination", remoteChildUrl(parent, newName))
+        conn.setRequestProperty("Destination", destination)
         conn.setRequestProperty("Overwrite", "F")
         check(conn, setOf(200, 201, 204))
     }

@@ -33,6 +33,12 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Lock
@@ -109,6 +115,12 @@ object FsIcons {
     val Download: ImageVector = Icons.Rounded.Download
     val Upload: ImageVector = Icons.Rounded.Upload
     val Share: ImageVector = Icons.Rounded.Share
+    val Send: ImageVector = Icons.Rounded.IosShare
+    val EditNote: ImageVector = Icons.Rounded.EditNote
+    val Gallery: ImageVector = Icons.Rounded.PhotoLibrary
+    val Rotate: ImageVector = Icons.Rounded.ScreenRotation
+    val Volume: ImageVector = Icons.Rounded.VolumeUp
+    val VolumeOff: ImageVector = Icons.Rounded.VolumeOff
     val Copy: ImageVector = Icons.Rounded.ContentCopy
     val Move: ImageVector = Icons.Rounded.DriveFileMove
     val Trash: ImageVector = Icons.Rounded.Delete

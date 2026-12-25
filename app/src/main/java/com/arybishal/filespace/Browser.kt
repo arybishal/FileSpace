@@ -27,6 +27,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -96,36 +98,84 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
 
     val cacheKey = "${place.id}:$currentId:${prefs.sortKey}:${prefs.ascending}:" +
         "${prefs.foldersFirst}:$showHidden:$typeFilter"
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var listingComplete by remember { mutableStateOf(true) }
+    var loadingCount by remember { mutableStateOf(0) }
     fun load() {
         // Show cached listing instantly on return; refresh in place.
         // Never null a list we already have (that clamped scroll).
         items = state.folderCache[cacheKey]
-        state.scope.launch {
+        loadJob?.cancel()
+        val hadCache = items != null
+        listingComplete = hadCache
+        loadJob = state.scope.launch {
+            val self = coroutineContext[Job]
+            val cancelled = { self?.isActive != true }
             errorState = null; permissionState = null
+            // Progressive (Batch D): chunks stream in sorted; a cached
+            // list stays untouched until the fresh one is complete so
+            // exact scroll restore is never disturbed mid-refresh.
+            var partial: List<FsItem> = emptyList()
             val result = withContext(Dispatchers.IO) {
                 if (currentId.startsWith("content://")) {
                     FileEngine.listSaf(context, place.id, Uri.parse(currentId))
                 } else {
-                    FileEngine.listPath(place.id, currentId)
+                    FileEngine.listPathProgressive(place.id, currentId,
+                        isCancelled = cancelled,
+                        onChunk = { chunk, done ->
+                            if (!hadCache && !cancelled()) {
+                                partial = sortItems(
+                                    filterItems(chunk, showHidden, typeFilter), prefs)
+                                loadingCount = chunk.size
+                                state.scope.launch {
+                                    if (!cancelled()) {
+                                        items = partial
+                                        listingComplete = done
+                                    }
+                                }
+                            }
+                        })
                 }
             }
+            if (cancelled()) return@launch
             when (result) {
                 is ListResult.Ok -> {
-                    items = sortItems(
+                    val sorted = sortItems(
                         filterItems(result.items, showHidden, typeFilter), prefs)
-                    state.folderCache[cacheKey] = items!!
+                    items = sorted
+                    listingComplete = true
+                    state.folderCache[cacheKey] = sorted
+                    // Lazy child counts after the list is on screen.
+                    withContext(Dispatchers.IO) {
+                        FileEngine.fillChildCounts(sorted,
+                            isCancelled = cancelled) { updates ->
+                            state.scope.launch {
+                                if (cancelled()) return@launch
+                                val current = items ?: return@launch
+                                val merged = current.map { item ->
+                                    updates[item.id]?.let {
+                                        item.copy(childCount = it) } ?: item
+                                }
+                                items = merged
+                                state.folderCache[cacheKey] = merged
+                            }
+                        }
+                    }
                 }
                 is ListResult.PermissionDenied -> {
                     permissionState = result.reason
+                    listingComplete = true
                     if (items == null) items = emptyList()
                 }
                 is ListResult.Error -> {
                     errorState = result.message
+                    listingComplete = true
                     if (items == null) items = emptyList()
                 }
             }
         }
     }
+    DisposableEffect(Unit) { onDispose { loadJob?.cancel() } }
     LaunchedEffect(currentId, refreshTick, prefs, showHidden, typeFilter) { load() }
 
     // Dialog / sheet states
@@ -137,7 +187,6 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     var showSortSheet by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var destPickerFor by remember { mutableStateOf<Pair<List<FsItem>, Boolean>?>(null) } // items, move
-    var busy by remember { mutableStateOf<String?>(null) }
     var conflictQueue by remember { mutableStateOf<List<FsItem>>(emptyList()) }
     var conflictDecisions by remember { mutableStateOf<Map<String, ConflictAction>>(emptyMap()) }
     var pendingPaste by remember { mutableStateOf<Pair<List<FsItem>, FileEngine.Dest>?>(null) }
@@ -182,37 +231,96 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
 
     fun runPaste(sourceItems: List<FsItem>, dest: FileEngine.Dest, move: Boolean,
                  decisions: Map<String, ConflictAction>) {
-        busy = if (move) "Moving…" else "Copying…"
+        if (state.operationRunning) {
+            state.snackbar("Another operation is already running — cancel it first.")
+            return
+        }
+        val title = if (move) "Moving" else "Copying"
         state.scope.launch {
             val result = withContext(Dispatchers.IO) {
+                state.beginOperation(title, sourceItems.map { item ->
+                    JournalItem(item.name, item.id,
+                        when (dest) {
+                            is FileEngine.Dest.Path ->
+                                safeChildFile(dest.dir, safeChildName(item.name))
+                                    ?.absolutePath ?: dest.dir.absolutePath
+                            is FileEngine.Dest.SafDest -> dest.uri.toString()
+                        })
+                })
                 FileEngine.copyOrMove(context, sourceItems, dest, move,
                     conflict = { item, _ -> decisions[item.name] ?: ConflictAction.KEEP_BOTH },
-                    onProgress = { _, _, _ -> })
+                    onProgress = { state.updateProgress(it) },
+                    isCancelled = { state.opCancelRequested },
+                    onItemStart = { state.journalItemStarted(it.name) },
+                    onItemResult = { state.journalItemResult(it) })
             }
-            busy = null
-            if (move && result.failed.isEmpty()) state.clipboard = emptyList()
-            val msg = buildString {
-                append(if (move) "Moved" else "Copied")
-                append(" ${result.succeeded} item(s)")
-                if (result.skipped > 0) append(", skipped ${result.skipped}")
-                if (result.failed.isNotEmpty()) append(". Failed: ${result.failed.joinToString(", ")}")
-            }
-            state.snackbar(msg)
+            if (move && result.failed.isEmpty() && !result.cancelled) state.clipboard = emptyList()
+            state.finishOperation(result.report(title),
+                "${if (move) "Moved" else "Copied"} ${result.succeeded} item(s)")
             selection = emptySet()
             refreshTick++
         }
     }
 
-    fun startPaste(sourceItems: List<FsItem>, dest: FileEngine.Dest, move: Boolean) {
-        val existing = dest.existingNames()
-        val conflicts = sourceItems.filter { it.name in existing }
+    fun startPasteChecked(sourceItems: List<FsItem>, dest: FileEngine.Dest,
+                          move: Boolean, decisions: Map<FsItem, PasteDecision>,
+                          existing: Set<String>) {
+        // Batch A safety pre-check, before any conflict dialog: a folder
+        // can never be pasted into itself or its own subfolder, and a
+        // move into the same folder is a no-op. The engine re-checks
+        // both, so this is the friendly warning, not the only guard.
+        val blocked = sourceItems.filter {
+            decisions[it] == PasteDecision.BLOCK_INTO_ITSELF
+        }
+        val noop = sourceItems.filter {
+            decisions[it] == PasteDecision.MOVE_SAME_FOLDER_NOOP
+        }
+        val actionable = sourceItems - blocked.toSet() - noop.toSet()
+        if (blocked.isNotEmpty()) {
+            state.snackbar(
+                "Cannot ${if (move) "move" else "copy"} " +
+                blocked.joinToString(", ") { "\"${it.name}\"" } +
+                " into itself or its own subfolder.")
+        }
+        if (actionable.isEmpty()) {
+            if (blocked.isEmpty() && noop.isNotEmpty()) {
+                state.snackbar("Already in this folder — nothing to move.")
+                if (move) state.clipboard = emptyList()
+            }
+            return
+        }
+        if (noop.isNotEmpty()) {
+            state.snackbar(noop.joinToString(", ") { "\"${it.name}\"" } +
+                " already in this folder — skipped.")
+        }
+        // Copy into the same folder auto keep-both in the engine; it is
+        // never a replace conflict against itself. Conflict names are
+        // the sanitised destination names the engine will use.
+        val conflicts = actionable.filter {
+            safeChildName(it.name) in existing &&
+                decisions[it] != PasteDecision.COPY_SAME_FOLDER_KEEP_BOTH
+        }
         if (conflicts.isEmpty()) {
-            runPaste(sourceItems, dest, move, emptyMap())
+            runPaste(actionable, dest, move, emptyMap())
         } else {
-            pendingPaste = sourceItems to dest
+            pendingPaste = actionable to dest
             pendingMove = move
             conflictDecisions = emptyMap()
             conflictQueue = conflicts
+        }
+    }
+
+    fun startPaste(sourceItems: List<FsItem>, dest: FileEngine.Dest, move: Boolean) {
+        // Decisions + existing-names are filesystem/SAF queries: IO,
+        // never the main thread (Batch C). Conflict dialog state is
+        // set back on the main thread after the query returns.
+        state.scope.launch {
+            val (decisions, existing) = withContext(Dispatchers.IO) {
+                sourceItems.associateWith {
+                    FileEngine.pasteDecisionFor(it, dest, move)
+                } to dest.existingNames()
+            }
+            startPasteChecked(sourceItems, dest, move, decisions, existing)
         }
     }
 
@@ -221,6 +329,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     Scaffold(
         topBar = {
             if (selection.isNotEmpty()) {
+                // Count stays visible up top; every action lives in
+                // the thumb-reach bottom bar (one-handed pass).
                 TopAppBar(
                     title = {
                         Column {
@@ -235,37 +345,6 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         IconButton(onClick = { selection = emptySet() },
                             modifier = Modifier.size(48.dp)) {
                             Icon(FsIcons.Close, contentDescription = "Clear selection")
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = {
-                            runCatching { shareItemsPublic(context, selectedItems) }
-                                .onFailure { state.snackbar("Share failed: ${it.message}") }
-                        }, modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.Share, contentDescription = "Share selected")
-                        }
-                        IconButton(onClick = {
-                            state.clipboard = selectedItems; state.clipboardMove = false
-                            selection = emptySet()
-                            state.snackbar("Copied ${selectedItems.size} item(s) — open a folder and tap Paste")
-                        }, modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.Copy, contentDescription = "Copy selected")
-                        }
-                        IconButton(onClick = {
-                            state.clipboard = selectedItems; state.clipboardMove = true
-                            selection = emptySet()
-                            state.snackbar("Cut ${selectedItems.size} item(s) — open a folder and tap Paste")
-                        }, modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.Move, contentDescription = "Move selected")
-                        }
-                        IconButton(onClick = { deleteItems = selectedItems },
-                            modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.Trash, contentDescription = "Delete selected",
-                                tint = MaterialTheme.colorScheme.error)
-                        }
-                        IconButton(onClick = { showOverflow = true },
-                            modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.More, contentDescription = "More selection actions")
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -306,8 +385,74 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 )
             }
         },
+        bottomBar = {
+            AnimatedBottomBar(visible = selection.isNotEmpty()) {
+                BottomActionBar(
+                    leadingText = "${selection.size}",
+                    actions = listOf(
+                        BottomAction(FsIcons.Copy, "Copy") {
+                            state.clipboard = selectedItems; state.clipboardMove = false
+                            val n = selectedItems.size; selection = emptySet()
+                            state.snackbar("Copied $n item(s) — open a folder and tap Paste")
+                        },
+                        BottomAction(FsIcons.Move, "Move") {
+                            state.clipboard = selectedItems; state.clipboardMove = true
+                            val n = selectedItems.size; selection = emptySet()
+                            state.snackbar("Cut $n item(s) — open a folder and tap Paste")
+                        },
+                        BottomAction(FsIcons.Share, "Share") {
+                            runCatching { shareItemsPublic(context, selectedItems) }
+                                .onFailure { state.snackbar("Share failed: ${it.message}") }
+                        },
+                        BottomAction(FsIcons.Trash, "Delete", destructive = true) {
+                            deleteItems = selectedItems
+                        },
+                        BottomAction(FsIcons.More, "More") { showOverflow = true },
+                    ))
+            }
+            AnimatedBottomBar(
+                visible = selection.isEmpty() && state.clipboard.isNotEmpty()) {
+                // Paste bar: thumb-reach Paste/Cancel, count + mode.
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 3.dp, shadowElevation = 6.dp) {
+                    Column {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth().navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${state.clipboard.size} item(s) " +
+                                    if (state.clipboardMove) "cut" else "copied",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1)
+                                Text(state.clipboard.firstOrNull()?.name ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(onClick = { state.clipboard = emptyList() },
+                                modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Cancel")
+                            }
+                            Button(onClick = {
+                                val dest = currentDest()
+                                if (dest == null)
+                                    state.snackbar("This folder cannot receive files.")
+                                else startPaste(state.clipboard, dest,
+                                    state.clipboardMove)
+                            }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Icon(FsIcons.Paste, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Paste here")
+                            }
+                        }
+                    }
+                }
+            }
+        },
         floatingActionButton = {
-            if (selection.isEmpty()) {
+            if (selection.isEmpty() && state.clipboard.isEmpty()) {
                 FloatingActionButton(onClick = { showNewSheet = true }) {
                     Icon(FsIcons.Plus, contentDescription = "New")
                 }
@@ -342,17 +487,15 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                             modifier = Modifier.size(18.dp))
                     }
                 }
-                if (state.clipboard.isNotEmpty()) {
+            }
+            if (!listingComplete) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = {
-                        val dest = currentDest()
-                        if (dest == null) state.snackbar("This folder cannot receive files.")
-                        else startPaste(state.clipboard, dest, state.clipboardMove)
-                    }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Icon(FsIcons.Paste, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Paste ${state.clipboard.size}")
-                    }
+                    Text("Loading folder… $loadingCount items so far",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             // Type filter chips
@@ -392,13 +535,6 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
             val list = items
             NavMotion("folder:$currentId", stack.size) {
             when {
-                busy != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Spacer(Modifier.height(12.dp))
-                        Text(busy!!, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
                 list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
@@ -436,7 +572,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 prefs.viewMode == ViewMode.GRID -> {
                     val gs = state.gridState("browser-grid:${place.id}:$currentId")
                     TrackGridAnchor(state, "browser-grid:${place.id}:$currentId", gs,
-                        list.map { it.id })
+                        list.map { it.id }, ready = listingComplete)
                     LazyVerticalGrid(
                         state = gs,
                         columns = GridCells.Adaptive(92.dp),
@@ -466,7 +602,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     val ls = state.listState("browser:${place.id}:$currentId")
                     TrackScrollAnchor(state, "browser:${place.id}:$currentId", ls,
                         list.map { it.id },
-                        headerCount = if (prefs.viewMode == ViewMode.DETAILS) 1 else 0)
+                        headerCount = if (prefs.viewMode == ViewMode.DETAILS) 1 else 0,
+                        ready = listingComplete)
                     LazyColumn(state = ls,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 96.dp)) {
@@ -549,6 +686,12 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         ModalBottomSheet(onDismissRequest = { showOverflow = false }) {
             Column(Modifier.padding(bottom = 24.dp)) {
                 if (selection.isNotEmpty()) {
+                    if (selectedItems.size == 1) {
+                        ActionRow(FsIcons.Edit, "Rename") {
+                            renameItem = selectedItems.first()
+                            showOverflow = false
+                        }
+                    }
                     ActionRow(FsIcons.SelectAll, "Select all") {
                         selection = items?.map { it.id }?.toSet() ?: emptySet()
                         showOverflow = false
@@ -580,18 +723,6 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     ActionRow(FsIcons.Info, "Folder properties") {
                         propertiesItem = FsItem(currentId, currentLabel, true, placeId = place.id)
                         showOverflow = false
-                    }
-                    if (state.clipboard.isNotEmpty()) {
-                        ActionRow(FsIcons.Paste,
-                            "Paste ${state.clipboard.size} item(s) here") {
-                            showOverflow = false
-                            val dest = currentDest()
-                            if (dest == null) state.snackbar("This folder cannot receive files.")
-                            else startPaste(state.clipboard, dest, state.clipboardMove)
-                        }
-                        ActionRow(FsIcons.Close, "Clear clipboard") {
-                            state.clipboard = emptyList(); showOverflow = false
-                        }
                     }
                 }
             }
@@ -633,9 +764,14 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     }
                     state.scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            if (newKind == "folder") FileEngine.createFolder(dest, newName.trim())
-                            else FileEngine.createTextFile(dest,
-                                if (newName.contains('.')) newName.trim() else newName.trim() + ".txt")
+                            val createdName = if (newKind == "folder") newName.trim()
+                                else if (newName.contains('.')) newName.trim()
+                                else newName.trim() + ".txt"
+                            val r = if (newKind == "folder")
+                                FileEngine.createFolder(dest, createdName)
+                            else FileEngine.createTextFile(dest, createdName)
+                            if (r == null) FileEngine.scanCreated(context, dest, createdName)
+                            r
                         }
                         if (result == null) {
                             showNewSheet = false
@@ -644,17 +780,6 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         } else nameError = result
                     }
                 }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Create") }
-                if (state.clipboard.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = {
-                        showNewSheet = false
-                        val dest = currentDest()
-                        if (dest == null) state.snackbar("This folder cannot receive files.")
-                        else startPaste(state.clipboard, dest, state.clipboardMove)
-                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                        Text("Paste ${state.clipboard.size} item(s) here")
-                    }
-                }
             }
         }
     }
@@ -773,6 +898,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
 
     // ---- Destination picker ----
     destPickerFor?.let { (sourceItems, move) ->
+        LaunchedEffect(Unit) { state.refreshPlaces() }
         ModalBottomSheet(onDismissRequest = { destPickerFor = null }) {
             Column(Modifier.padding(bottom = 24.dp)) {
                 Text(if (move) "Move to" else "Copy to",
@@ -922,11 +1048,29 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
 fun PropertiesSheet(state: AppState, item: FsItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var folderInfo by remember(item.id) { mutableStateOf<Pair<Long, Int>?>(null) }
+    var dimensions by remember(item.id) { mutableStateOf<String?>(null) }
     var hash by remember(item.id) { mutableStateOf<String?>(null) }
     var hashing by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.id) {
+        val job = coroutineContext[Job]
+        val cancelled = { job?.isActive != true }
         if (item.isFolder && !item.id.startsWith("content://")) {
-            folderInfo = withContext(Dispatchers.IO) { FileEngine.folderSize(item.id) }
+            folderInfo = withContext(Dispatchers.IO) {
+                FileEngine.folderSize(item.id, isCancelled = cancelled) }
+        }
+        if (item.kind == FileKind.IMAGE) {
+            dimensions = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = android.graphics.BitmapFactory.Options()
+                        .apply { inJustDecodeBounds = true }
+                    val input = FileEngine.openInput(context, item)
+                        ?: return@runCatching null
+                    input.use {
+                        android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                    if (bounds.outWidth > 0)
+                        "${bounds.outWidth} × ${bounds.outHeight} px" else null
+                }.getOrNull()
+            }
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -946,6 +1090,7 @@ fun PropertiesSheet(state: AppState, item: FsItem, onDismiss: () -> Unit) {
                     ?: "Calculating…"
                 else -> formatSize(item.size) + (item.size?.let { " ($it bytes)" } ?: "")
             })
+            dimensions?.let { row("Dimensions", it) }
             row("Modified", formatDateTime(item.modifiedAt))
             row("Location", FileEngine.displayPath(item))
             row("Access", if (item.canWrite) "Read & write" else "Read only here")
@@ -987,6 +1132,66 @@ fun PropertiesSheet(state: AppState, item: FsItem, onDismiss: () -> Unit) {
 
 // ---------------- Preview screen ----------------
 
+private fun editWith(context: android.content.Context, item: FsItem): String? {
+    return try {
+        val uri = FileEngine.itemUri(context, item)
+        val intent = Intent(Intent.ACTION_EDIT).apply {
+            setDataAndType(uri, item.mimeType ?: mimeForName(item.name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Edit")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        null
+    } catch (e: android.content.ActivityNotFoundException) {
+        "No editor app on this phone can edit this file."
+    } catch (e: Exception) {
+        "Could not open an editor: ${e.message}"
+    }
+}
+
+private fun setWallpaper(context: android.content.Context, item: FsItem): String? {
+    return try {
+        val uri = FileEngine.itemUri(context, item)
+        val crop = runCatching {
+            android.app.WallpaperManager.getInstance(context)
+                .getCropAndSetWallpaperIntent(uri)
+        }.getOrNull()
+        val intent = (crop ?: Intent(Intent.ACTION_ATTACH_DATA).apply {
+            setDataAndType(uri, item.mimeType ?: "image/*")
+            putExtra("mimeType", item.mimeType ?: "image/*")
+        }).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Set as wallpaper")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        null
+    } catch (e: android.content.ActivityNotFoundException) {
+        "No wallpaper app on this phone can set this image."
+    } catch (e: Exception) {
+        "Could not set wallpaper: ${e.message}"
+    }
+}
+
+private fun viewInGallery(context: android.content.Context, item: FsItem): String? {
+    return try {
+        val uri = FileEngine.itemUri(context, item)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, item.mimeType ?: mimeForName(item.name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        null
+    } catch (e: android.content.ActivityNotFoundException) {
+        "No gallery app on this phone can show this file."
+    } catch (e: Exception) {
+        "Could not open the gallery: ${e.message}"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
@@ -994,107 +1199,277 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     var showActions by remember { mutableStateOf(false) }
     var showProperties by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        PushedTopBar(item.name,
-            subtitle = "${formatSize(item.size)} · ${formatDate(item.modifiedAt)}",
+    var renameOpen by remember { mutableStateOf(false) }
+    // The item actually shown (image pager page / after rename);
+    // every bottom action acts on this one.
+    var current by remember(item.id) { mutableStateOf(item) }
+    var localSiblings by remember(item.id) { mutableStateOf(siblings) }
+    val mediaPattern = current.kind == FileKind.IMAGE
+    if (current.kind == FileKind.VIDEO) {
+        VideoPreview(
+            item = current,
             onBack = state.goBack,
-            actions = {
-                IconButton(onClick = {
-                    runCatching { shareItemsPublic(context, listOf(item)) }
-                        .onFailure { state.snackbar("Share failed: ${it.message}") }
-                }, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.Share, contentDescription = "Share")
+            isFavorite = state.isBookmarked(current),
+            onToggleFavorite = { state.toggleBookmark(current) },
+            onSend = {
+                runCatching { shareItemsPublic(context, listOf(current)) }
+                    .onFailure { state.snackbar("Share failed: ${it.message}") }
+            },
+            onDelete = { confirmDelete = true },
+            onDetails = { showProperties = true },
+            onOpenOther = {
+                openWith(context, current)?.let { state.snackbar(it) } },
+        )
+    } else {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (mediaPattern) {
+            // Reference layout exactly: back top-left, centred
+            // date with grey time under it, no filename crowding.
+            val stamp = current.addedAt ?: current.modifiedAt
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = state.goBack, modifier = Modifier.size(48.dp)) {
+                    Icon(FsIcons.Back, contentDescription = "Back",
+                        modifier = Modifier.size(26.dp))
                 }
-                IconButton(onClick = { showActions = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.More, contentDescription = "More actions")
-                }
-            })
-        Box(Modifier.fillMaxSize()) {
-            when (item.kind) {
-                FileKind.IMAGE -> ImagePreview(item, siblings)
-                FileKind.VIDEO, FileKind.AUDIO -> MediaPreview(item)
-                FileKind.PDF -> PdfPreview(item)
-                FileKind.TEXT, FileKind.CODE, FileKind.SPREADSHEET -> TextPreview(item) { newText ->
-                    state.scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            runCatching {
-                                // Safe save: write temp, then rename over original.
-                                val target = File(item.id)
-                                val temp = File(target.parentFile, ".${target.name}.filespace-tmp")
-                                temp.writeText(newText)
-                                if (!temp.renameTo(target)) {
-                                    temp.copyTo(target, overwrite = true); temp.delete()
-                                }
-                                true
-                            }.getOrDefault(false)
-                        }
-                        state.snackbar(if (ok) "Saved ${item.name}" else "Save failed — file may be read-only.")
+                Column(Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        stamp?.let {
+                            java.text.SimpleDateFormat("MMM d, yyyy",
+                                java.util.Locale.getDefault()).format(java.util.Date(it))
+                        } ?: current.name,
+                        style = MaterialTheme.typography.titleLarge, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    stamp?.let {
+                        Text(
+                            java.text.SimpleDateFormat("HH:mm",
+                                java.util.Locale.getDefault()).format(java.util.Date(it)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Spacer(Modifier.size(48.dp))
+            }
+        } else {
+            PushedTopBar(current.name,
+                subtitle = "${formatSize(current.size)} · ${formatDate(current.modifiedAt)}",
+                onBack = state.goBack,
+                actions = {
+                    IconButton(onClick = { showActions = true },
+                        modifier = Modifier.size(48.dp)) {
+                        Icon(FsIcons.More, contentDescription = "More actions")
+                    }
+                })
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (current.kind) {
+                FileKind.IMAGE -> ImagePreview(current, localSiblings) { shown ->
+                    if (shown.id != current.id) current = shown
+                }
+                FileKind.AUDIO -> MediaPreview(current)
+                FileKind.PDF -> PdfPreview(current)
+                FileKind.TEXT, FileKind.CODE, FileKind.SPREADSHEET ->
+                    TextPreview(current) { newText ->
+                        val targetItem = current
+                        state.scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    // Safe save: write temp, then rename over original.
+                                    val target = File(targetItem.id)
+                                    val temp = File(target.parentFile,
+                                        ".${target.name}.filespace-tmp")
+                                    temp.writeText(newText)
+                                    if (!temp.renameTo(target)) {
+                                        temp.copyTo(target, overwrite = true); temp.delete()
+                                    }
+                                    true
+                                }.getOrDefault(false)
+                            }
+                            state.snackbar(if (ok) "Saved ${targetItem.name}"
+                                else "Save failed — file may be read-only.")
+                        }
+                    }
                 else -> Column(
                     Modifier.fillMaxSize().padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    FileTile(item, 88, showThumb = false)
+                    FileTile(current, 88, showThumb = false)
                     Spacer(Modifier.height(16.dp))
-                    Text(item.name, style = MaterialTheme.typography.titleMedium)
-                    Text("${formatSize(item.size)} · ${item.extension.uppercase()} file",
+                    Text(current.name, style = MaterialTheme.typography.titleMedium)
+                    Text("${formatSize(current.size)} · ${current.extension.uppercase()} file",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    Text("FileSpace has no built-in viewer for this type yet.",
+                    Text("FileSpace has no built-in viewer for this type yet. " +
+                        "Use Open with or Share below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(20.dp))
-                    Button(onClick = {
-                        openWith(context, item)?.let { state.snackbar(it) }
-                    }, modifier = Modifier.heightIn(min = 52.dp)) { Text("Open with another app") }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = {
-                        runCatching { shareItemsPublic(context, listOf(item)) }
-                            .onFailure { state.snackbar("Share failed: ${it.message}") }
-                    }, modifier = Modifier.heightIn(min = 52.dp)) { Text("Share") }
                 }
             }
         }
-    }
-    if (showActions) {
-        ModalBottomSheet(onDismissRequest = { showActions = false }) {
-            Column(Modifier.padding(bottom = 24.dp)) {
-                ActionRow(FsIcons.OpenWith, "Open with") {
-                    showActions = false
-                    openWith(context, item)?.let { state.snackbar(it) }
-                }
-                ActionRow(FsIcons.Share, "Share") {
-                    showActions = false
-                    runCatching { shareItemsPublic(context, listOf(item)) }
+        if (mediaPattern) {
+            // Reference bottom exactly: Send / Edit / Delete / More.
+            BottomActionBar(plain = true, actions = listOf(
+                BottomAction(FsIcons.Send, "Send") {
+                    runCatching { shareItemsPublic(context, listOf(current)) }
                         .onFailure { state.snackbar("Share failed: ${it.message}") }
+                },
+                BottomAction(FsIcons.EditNote, "Edit") {
+                    editWith(context, current)?.let { state.snackbar(it) }
+                },
+                BottomAction(FsIcons.Trash, "Delete", destructive = true) {
+                    confirmDelete = true
+                },
+                BottomAction(FsIcons.MoreH, "More") { showActions = true },
+            ))
+        } else {
+            // Audio/PDF/text/unknown: front actions on first open.
+            BottomActionBar(listOf(
+                BottomAction(FsIcons.Info, "Info") { showProperties = true },
+                BottomAction(FsIcons.Share, "Share") {
+                    runCatching { shareItemsPublic(context, listOf(current)) }
+                        .onFailure { state.snackbar("Share failed: ${it.message}") }
+                },
+                BottomAction(FsIcons.Edit, "Rename") { renameOpen = true },
+                BottomAction(FsIcons.OpenWith, "Open with") {
+                    openWith(context, current)?.let { state.snackbar(it) }
+                },
+                BottomAction(FsIcons.Trash, "Delete", destructive = true) {
+                    confirmDelete = true
+                },
+            ))
+        }
+    }
+    // More popup anchored bottom-right above More (reference):
+    // dimmed screen, rounded theme-aware card, exact item order.
+    if (showActions && mediaPattern) {
+        Box(Modifier.fillMaxSize()
+            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f))
+            .clickable { showActions = false })
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 8.dp,
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 12.dp, bottom = 84.dp)
+                .widthIn(min = 260.dp, max = 320.dp),
+        ) {
+            Column(Modifier.padding(vertical = 8.dp)) {
+                @Composable
+                fun MoreRow(label: String, onClick: () -> Unit) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { showActions = false; onClick() }
+                            .padding(horizontal = 20.dp, vertical = 14.dp)
+                            .heightIn(min = 28.dp))
                 }
-                ActionRow(FsIcons.Copy, "Copy") {
-                    showActions = false
-                    state.clipboard = listOf(item); state.clipboardMove = false
+                MoreRow(
+                    if (state.isBookmarked(current)) "Remove from favorites"
+                    else "Add to favorites") { state.toggleBookmark(current) }
+                if (current.kind == FileKind.IMAGE) {
+                    MoreRow("Set as wallpaper") {
+                        setWallpaper(context, current)?.let { state.snackbar(it) }
+                    }
+                    MoreRow("View in Gallery") {
+                        viewInGallery(context, current)?.let { state.snackbar(it) }
+                    }
+                }
+                MoreRow("Open in another app") {
+                    openWith(context, current)?.let { state.snackbar(it) }
+                }
+                MoreRow("Details") { showProperties = true }
+                HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                MoreRow("Rename") { renameOpen = true }
+                MoreRow("Copy") {
+                    state.clipboard = listOf(current); state.clipboardMove = false
                     state.snackbar("Copied — open a folder and tap Paste")
                 }
-                ActionRow(FsIcons.Bookmark,
-                    if (state.isBookmarked(item)) "Remove bookmark" else "Bookmark") {
-                    showActions = false; state.toggleBookmark(item)
-                }
-                ActionRow(FsIcons.Info, "Properties") {
-                    showActions = false; showProperties = true
-                }
-                HorizontalDivider()
-                ActionRow(FsIcons.Trash,
-                    if (isTrashable(item)) "Move to Recycle Bin" else "Delete permanently",
-                    destructive = true) {
-                    showActions = false; confirmDelete = true
+                MoreRow("Move") {
+                    state.clipboard = listOf(current); state.clipboardMove = true
+                    state.snackbar("Cut — open a folder and tap Paste")
                 }
             }
         }
     }
-    if (showProperties) PropertiesSheet(state, item) { showProperties = false }
+    }
+    }
+    if (showActions && !mediaPattern) {
+        ModalBottomSheet(onDismissRequest = { showActions = false }) {
+            Column(Modifier.padding(bottom = 24.dp)) {
+                ActionRow(FsIcons.Copy, "Copy") {
+                    showActions = false
+                    state.clipboard = listOf(current); state.clipboardMove = false
+                    state.snackbar("Copied — open a folder and tap Paste")
+                }
+                ActionRow(FsIcons.Move, "Move") {
+                    showActions = false
+                    state.clipboard = listOf(current); state.clipboardMove = true
+                    state.snackbar("Cut — open a folder and tap Paste")
+                }
+                ActionRow(FsIcons.Bookmark,
+                    if (state.isBookmarked(current)) "Remove bookmark" else "Bookmark") {
+                    showActions = false; state.toggleBookmark(current)
+                }
+            }
+        }
+    }
+    if (renameOpen) {
+        var newName by remember(current.id) { mutableStateOf(current.name) }
+        var nameError by remember(current.id) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = newName, onValueChange = { newName = it; nameError = null },
+                    label = { Text("New name") }, singleLine = true,
+                    isError = nameError != null,
+                    supportingText = nameError?.let { { Text(it) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val existing = (localSiblings.map { it.name }.toSet()) - current.name
+                    val err = validateName(newName, existing)
+                    if (err != null) { nameError = err; return@Button }
+                    val old = current
+                    state.scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            FileEngine.rename(context, old, newName.trim())
+                        }
+                        if (result == null) {
+                            val renamed = old.copy(
+                                name = newName.trim(),
+                                id = if (old.id.startsWith("content://")) old.id
+                                     else File(File(old.id).parentFile,
+                                         newName.trim()).absolutePath)
+                            state.invalidateItemCaches(old.id)
+                            localSiblings = localSiblings.map {
+                                if (it.id == old.id) renamed else it }
+                            current = renamed
+                            renameOpen = false
+                            state.snackbar("Renamed to ${newName.trim()}")
+                        } else nameError = result
+                    }
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+    if (showProperties) PropertiesSheet(state, current) { showProperties = false }
     if (confirmDelete) {
-        DeleteItemsDialog(state, listOf(item),
+        // Safe flow unchanged (Recycle Bin/confirmation/space shown
+        // in the dialog); afterwards back to the list at its exact
+        // scroll position — pager can never crash/jump on delete.
+        DeleteItemsDialog(state, listOf(current),
             onDismiss = { confirmDelete = false },
             onDone = { confirmDelete = false; state.goBack() })
     }

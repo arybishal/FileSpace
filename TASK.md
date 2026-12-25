@@ -9,9 +9,50 @@ Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` ver
   scroll restore on back, compact density, Settings/Cloud "Add cloud
   account" (WebDAV/Nextcloud/ownCloud real; OneDrive/Dropbox/Drive
   pending OAuth registration/review), icon Option 1 locked.
-- **Last verified build:** FileSpace-v0.1.3.apk (code 4, 1,476,939 B),
-  tests 35/35 JUnitCore, same cert as v0.1.2, aapt2 badging +
-  icon resources verified. Phone launch UNVERIFIED.
+- **Last verified build:** FileSpace-v0.1.8.apk (code 9, 1,608,503 B),
+  tests 117/117 JUnitCore (106 + 11 new FtpTest/AnalyzerTest; 2 FTP
+  loopback wire tests assumption-skip in this sandbox where direct
+  TCP is intercepted — they run on device/CI), same cert as v0.1.7,
+  aapt2 badging + icon verified, one new normal permission
+  ACCESS_NETWORK_STATE (FTP Wi-Fi detection; INTERNET already
+  present). Phone launch + live FTP UNVERIFIED.
+  v0.1.8 = user reference menu (FTP / Transfer files / Storage /
+  Clean up / Settings + Cloud/Recycle Bin below divider): real FTP
+  server (off default, password, plain-FTP warning, containment,
+  temp+rename uploads, auto-stop), Transfer files from Batch B
+  engine/journal/history, Storage analyser, Clean up (duplicates
+  size→partial→full hash, large, old APKs, empty folders, own
+  cache; review-first to Recycle Bin).
+  v0.1.7 = audit Batch D (memory/perf: bounded text/image/PDF/
+  thumbnail work, progressive chunked listing + lazy child counts,
+  bounded caches + onTrimMemory, search/scan cancellation wired,
+  folder-size cache, animations-off respected) + one-handed
+  front-actions pass (selection/paste/preview/bin/cloud/search/
+  storage/settings bottom bars) + reference photo preview
+  (Send/Edit/Delete/More + exact More popup) and video preview
+  (rotate, filmstrip scrubber, volume/pause/More, Additional
+  settings loop/speed) at user request 2026-12-25.
+  v0.1.6 = audit Batch C (security): WebDAV https-origin pinning +
+  http refusal, safeChildName/safeChildFile sanitisation +
+  containment, backup exclusion for cloud credentials + settings
+  prefs (policy in CHANGELOG), FileProvider narrowed (external-path
+  breadth documented), release fails without keystore, main-thread
+  IO fixes, exported/PendingIntent audit, Batch A leftovers
+  (cloud download-to-Downloads, trash SAF restore temp+rename).
+  v0.1.5 = audit Batch B (operation engine): real progress +
+  working cancel + per-item report dialog, modified-date
+  preservation, MediaStore scan after path mutations,
+  process-death journal with stopped report on next launch
+  (in-app + journal; no FGS/new permission), cross-volume
+  copy-verify-delete confirmed, trash index-before-move + orphan
+  adoption. Delete/trash/restore share progress/cancel/report.
+  v0.1.4 = audit Batch A (stop data loss): folder-into-itself block
+  (path + SAF ids), same-folder move no-op / copy keep-both,
+  temp-file+rename writes, replace backup-swap (old destination
+  never deleted first), free-space pre-check (StatFs; SAF unknown
+  reported), folder totals, partial cleanup, FAT32 4 GB guard where
+  detectable, FAT name rules + 255-byte limit, case-only rename,
+  per-child folder failure named with no partial success.
   v0.1.3: equal compact Type tiles (64dp), scroll-restore root-cause
   fix (listing caches + item-key anchors + persisted folder stacks),
   240ms navigation motion.
@@ -19,8 +60,12 @@ Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` ver
   [!] cloud live-server verification needs a real account.
   [!] keystore private backup still incomplete (local keystore/ safe,
   never delete). GitHub v0.1.2 upload/release handled by parent.
-- **Next task:** user phone retest of v0.1.3 (equal tiles, exact
-  scroll restore folder/preview/tab, folder open/back animation).
+- **Next task:** user phone retest of v0.1.8 (FTP from a PC on the
+  same Wi-Fi incl. wrong password + Stop, menu vs reference, Clean
+  up review→bin, Storage numbers) + v0.1.7 checklist + live WebDAV.
+  Audit Batches A-D done; storage/cleaner/FTP-server parts of H/J
+  pulled forward at user request 2026-12-25; E (Play) only on user
+  choice, F-I remainder on user go.
 - Step rows below are `[~]` = implemented + compile/unit verified,
   device verification still owed; `[x]` only after phone evidence.
 

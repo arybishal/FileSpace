@@ -18,6 +18,10 @@
         tools:ignore="ScopedStorage" />
     <!-- In-app update check/download (GitHub Releases) only. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- FTP server (v0.1.8): detect Wi-Fi transport so the server only
+         starts on Wi-Fi (never mobile data) and show honest Wi-Fi-off
+         state. Normal permission, no runtime prompt, no location. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application

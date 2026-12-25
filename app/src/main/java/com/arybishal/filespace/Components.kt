@@ -1,11 +1,20 @@
 package com.arybishal.filespace
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ThumbnailUtils
+import android.provider.Settings
+import android.util.LruCache
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,39 +30,84 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Bounded thumbnail memory cache (Batch D): ~1/8 of heap, capped
+ *  4-32 MB, trimmed on onTrimMemory via [trim]. Key includes size +
+ *  modified time so an edited file never shows a stale thumb. */
+object ThumbCache {
+    private val maxKb: Int = ((Runtime.getRuntime().maxMemory() / 1024) / 8)
+        .toInt().coerceIn(4 * 1024, 32 * 1024)
+    private val cache = object : LruCache<String, Bitmap>(maxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bmp: Bitmap) { if (bmp.byteCount / 1024 < maxKb) cache.put(key, bmp) }
+    fun trim(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ->
+                cache.evictAll()
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ->
+                cache.trimToSize(maxKb / 2)
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ->
+                cache.trimToSize(maxKb / 2)
+        }
+    }
+}
+
+/** Decode bounds first, then a sampled bitmap near [reqPx] — a
+ *  50 MP photo thumbnail never decodes at full resolution. */
+fun decodeSampledFile(path: String, reqPx: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = imageSampleSize(bounds.outWidth, bounds.outHeight, reqPx, reqPx)
+    }
+    return BitmapFactory.decodeFile(path, opts)
+}
+
 @Composable
 fun FileTile(item: FsItem, sizeDp: Int = 40, showThumb: Boolean = true) {
     val context = LocalContext.current
-    var bitmap by remember(item.id, item.modifiedAt) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val density = LocalDensity.current
+    val reqPx = with(density) { (sizeDp * 2).dp.roundToPx() }.coerceIn(96, 512)
+    val cacheKey = "${item.id}|${item.modifiedAt}|$reqPx"
+    var bitmap by remember(cacheKey) { mutableStateOf(ThumbCache.get(cacheKey)) }
     val wantThumb = showThumb && (item.kind == FileKind.IMAGE || item.kind == FileKind.VIDEO)
-    LaunchedEffect(item.id, wantThumb) {
+    LaunchedEffect(cacheKey, wantThumb) {
         if (!wantThumb) { bitmap = null; return@LaunchedEffect }
-        bitmap = withContext(Dispatchers.IO) {
+        if (bitmap != null) return@LaunchedEffect
+        val decoded = withContext(Dispatchers.IO) {
             runCatching {
                 when {
                     item.id.startsWith("content://") && Build.VERSION.SDK_INT >= 29 ->
-                        context.contentResolver.loadThumbnail(Uri.parse(item.id), Size(160, 160), null)
-                    item.kind == FileKind.IMAGE -> {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                        BitmapFactory.decodeFile(item.id, opts)
-                    }
+                        context.contentResolver.loadThumbnail(
+                            Uri.parse(item.id), Size(reqPx, reqPx), null)
+                    item.kind == FileKind.IMAGE -> decodeSampledFile(item.id, reqPx)
                     item.kind == FileKind.VIDEO && Build.VERSION.SDK_INT >= 29 ->
-                        ThumbnailUtils.createVideoThumbnail(File(item.id), Size(160, 160), null)
+                        ThumbnailUtils.createVideoThumbnail(
+                            File(item.id), Size(reqPx, reqPx), null)
                     else -> null
                 }
             }.getOrNull()
         }
+        if (decoded != null) ThumbCache.put(cacheKey, decoded)
+        bitmap = decoded
     }
     val shape = RoundedCornerShape(12.dp)
     if (item.isFolder) {
@@ -101,10 +155,13 @@ fun FileListRow(
         else append(formatSize(item.size))
         if (item.addedAt != null) append("  ·  ${formatRelative(item.addedAt)}")
     }
+    val haptics = LocalHapticFeedback.current
     Row(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-            .combinedClickable(onClick = onTap, onLongClick = onLongPress)
+            .combinedClickable(onClick = onTap, onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongPress()
+            })
             .padding(horizontal = 16.dp, vertical = if (compact) 5.dp else 9.dp)
             .semantics {
                 contentDescription = "${item.name}, ${if (item.isFolder) "folder" else item.kind.name.lowercase()}" +
@@ -152,11 +209,14 @@ fun FileGridCell(
     item: FsItem, selected: Boolean, showThumb: Boolean,
     onTap: () -> Unit, onLongPress: () -> Unit, onOverflow: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(
         Modifier.clip(RoundedCornerShape(14.dp))
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceContainerLow)
-            .combinedClickable(onClick = onTap, onLongClick = onLongPress)
+            .combinedClickable(onClick = onTap, onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongPress()
+            })
             .padding(12.dp)
             .semantics { contentDescription = item.name + if (selected) ", selected" else "" },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -308,4 +368,99 @@ fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Stri
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+// ---------- One-handed front actions (user request 2026-12-25) ----------
+
+/** True unless the user turned system animations off
+ *  (animator duration scale = 0). Read once per screen entry. */
+@Composable
+fun rememberAnimationsEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember {
+        val scale = runCatching {
+            Settings.Global.getFloat(context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrNull()
+        animationsEnabledForScale(scale)
+    }
+}
+
+data class BottomAction(
+    val icon: ImageVector,
+    val label: String,
+    val destructive: Boolean = false,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
+
+/** Compact thumb-reach action bar: icon + label, >=48dp targets,
+ *  gesture/navigation insets honoured, dark/AMOLED via theme
+ *  surface. Visible on first open — never tap-to-reveal only. */
+@Composable
+fun BottomActionBar(actions: List<BottomAction>, leadingText: String? = null,
+                    plain: Boolean = false) {
+    val haptics = LocalHapticFeedback.current
+    Surface(color = if (plain) MaterialTheme.colorScheme.background
+                    else MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = if (plain) 0.dp else 3.dp,
+        shadowElevation = if (plain) 0.dp else 6.dp) {
+        Column {
+            if (!plain) HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                Modifier.fillMaxWidth().navigationBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (leadingText != null) {
+                    Text(leadingText, style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 8.dp), maxLines = 1)
+                }
+                actions.forEach { action ->
+                    val tint = when {
+                        !action.enabled ->
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        action.destructive -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = action.enabled) {
+                                if (action.destructive) haptics.performHapticFeedback(
+                                    HapticFeedbackType.LongPress)
+                                action.onClick()
+                            }
+                            .semantics { contentDescription = action.label }
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(action.icon, contentDescription = null, tint = tint,
+                            modifier = Modifier.size(23.dp))
+                        Spacer(Modifier.height(2.dp))
+                        Text(action.label, fontSize = 11.sp, lineHeight = 13.sp,
+                            color = tint, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Bottom bar that slides in — instantly when system animations
+ *  are off. */
+@Composable
+fun AnimatedBottomBar(visible: Boolean, content: @Composable () -> Unit) {
+    val animate = rememberAnimationsEnabled()
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (animate) slideInVertically(tween(200)) { it }
+                else EnterTransition.None,
+        exit = if (animate) slideOutVertically(tween(160)) { it }
+               else ExitTransition.None,
+    ) { content() }
 }

@@ -38,8 +38,10 @@ explicitly — pin stored, change = hard block + warning. No "trust all"
 toggle anywhere. SFTP host key: TOFU with fingerprint dialog, changed key
 blocks (NETWORK-002). SMB: SMB2/3 only, signing required where server
 supports; SMB1 refused with explanation. Plain FTP: allowed only with
-cleartext-credential warning. Cleartext HTTP WebDAV: warning + explicit
-opt-in per connection, never default. Network security config forbids
+cleartext-credential warning. Cleartext HTTP WebDAV: refused outright since v0.1.6
+(Batch C; no localhost exception, no opt-in) — Basic credentials
+never travel unencrypted, and server-supplied hrefs are pinned to
+the account https origin before auth is attached. Network security config forbids
 cleartext globally except per-connection user opt-in handled in code with
 the warning above — verify manifest approach in Step 4.
 
@@ -83,8 +85,15 @@ Deep links validate ids, never auto-execute transfers/deletes.
 
 Auto Backup + device-transfer rules exclude: secret store, vault files +
 meta, offline pins content, thumbnail/listing caches, transfer resume
-tokens. Include: settings, bookmarks (ids may dangle on new device —
-marked dead, harmless). Verified by backup/restore test in Step 5.
+tokens. Implemented v0.1.6: `shared_prefs/filespace_cloud.xml`
+(credentials + account metadata), operation journal, update
+downloads and the Recycle Bin are excluded in both rules files.
+Settings/bookmarks policy (decided v0.1.6, superseding the earlier
+"include" plan): they share one prefs file with recents, searches
+and SAF places, so `filespace_settings.xml` is excluded whole —
+settings are re-chosen and cloud accounts re-added on a new phone
+rather than leaking file names/paths via backup. Backup/restore
+device test still owed (Step 5).
 
 ## 8. Privacy
 

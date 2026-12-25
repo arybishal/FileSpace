@@ -78,7 +78,9 @@ object UpdateChecker {
                 setRequestProperty("User-Agent", "FileSpace-Android")
             }
             when (val code = conn.responseCode) {
-                200 -> parseRelease(conn.inputStream.bufferedReader().readText(), currentVersion)
+                200 -> parseRelease(conn.inputStream.use {
+                    readBounded(it, 2 * 1024 * 1024).bytes.toString(Charsets.UTF_8)
+                }, currentVersion)
                 404 -> UpdateCheck.UpToDate(currentVersion) // no release published yet
                 403, 429 -> UpdateCheck.Failed("GitHub is rate-limiting update checks right now. Try again later.")
                 else -> UpdateCheck.Failed("Update check failed (server replied $code). Try again later.")

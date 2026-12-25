@@ -2,6 +2,249 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-25 (v0.1.8, Browse menu: FTP / Transfer files / Storage / Clean up)
+- Browse/Recent ⋮ menu now matches the user's reference exactly:
+  FTP, Transfer files, Storage, Clean up, Settings (rounded card,
+  plain compact rows), with Cloud and Recycle Bin kept reachable
+  below a divider. Nothing removed.
+- FTP (real server, reference screen: back, gear, big title, blue
+  Wi-Fi, Wi-Fi status, blue Start pinned bottom): off by default,
+  Start only, password always required (user-set stored only as a
+  salted hash, or generated per start and shown; anonymous always
+  refused), plain-FTP unencrypted warning on screen, running state
+  shows ftp://<ip>:<port> + username/password + Stop, stops on Stop,
+  on leaving (confirm), and after 15 minutes with no computer
+  connected. Root = internal storage (or Download/Documents/DCIM/
+  Pictures in gear settings) with canonical containment — "..",
+  absolute paths and symlinks cannot escape. LIST/NLST/MLSD/MLST,
+  SIZE/MDTM, download, upload (temp file + rename, replace keeps the
+  old file until the new one is whole), rename, delete, mkdir/rmdir,
+  passive + IP-pinned active data, max 4 clients, read-only toggle,
+  port/username/password/root in gear settings. Wi-Fi-off state is
+  honest and Start refuses off Wi-Fi. New permission:
+  ACCESS_NETWORK_STATE only (normal, no prompt) to detect Wi-Fi;
+  INTERNET already existed. Live PC connection UNVERIFIED (sandbox
+  intercepts direct TCP, so the loopback wire test assumption-skips
+  here and runs on device/CI).
+- Transfer files: real Batch B state — in-progress operation with
+  progress/speed/ETA + working Cancel, stopped journal from a
+  previous process death, and recent finished operations with
+  per-item results (persisted app-private history, backup-excluded).
+  Honest empty state before any operation.
+- Storage: real analyser scan (cancellable, bounded, off main
+  thread) — volume total/used/free with animated bar (animations-off
+  respected), measured by-type sizes, largest folders (tap to open),
+  largest files (tap to preview), inaccessible-folder count stated
+  honestly, Recycle Bin size with "still uses storage" wording.
+  Step-4 placeholder rows removed.
+- Clean up: duplicates (size → partial hash → full SHA-256, keep
+  newest shortcut), large files 100 MB+, old APKs 30+ days, empty
+  folders, FileSpace's own cache with freed-after number. Review-
+  first checkboxes, space-to-free total before, delete goes to the
+  Recycle Bin with the usual confirmation (space freed when the bin
+  is emptied — stated, not faked). No fake junk, other apps' caches
+  untouched. Scans cancellable/bounded.
+- Tests: FtpTest + AnalyzerTest added (containment incl. symlink,
+  auth/anonymous refusal, parsing, config validation, duplicates/
+  old-APK/empty/kinds, bin exclusion, cancellation, history codec)
+  — 117/117 JUnitCore (106 + 11 new; 2 FTP wire tests
+  assumption-skipped in this sandbox, see above). Signed
+  FileSpace-v0.1.8.apk (code 9, 1,608,503 B), same cert as v0.1.7,
+  icon Option 1 unchanged, one new normal permission (above).
+  Phone launch + live FTP UNVERIFIED.
+
+## 2026-12-25 (v0.1.7, Batch D — memory/perf + one-handed front actions)
+- Memory/perf: text preview streams only the first 2 MB (never the
+  whole file); image preview decodes sampled near display size
+  (2x zoom headroom, 2560px cap, bounds first); thumbnails sampled
+  to tile size with a bounded LRU bitmap cache (1/8 heap, 4-32 MB);
+  PDF renders page-by-page on demand (max 5 cached page bitmaps,
+  evicted pages recycled, renderer closed on leave) instead of up
+  to 100 held bitmaps; folder listing is progressive (400-item
+  chunks stream in sorted with a loading count, cached lists stay
+  untouched until refresh completes so exact scroll restore holds)
+  and child counts fill lazily afterwards (skipped over 500
+  subfolders, honest "Folder" label); AppState listing/scroll/stack
+  caches are bounded LRU (entry + total-item caps) and shed on
+  onTrimMemory/onLowMemory; search cancellation is wired into the
+  IO walk + media scan (typing/leaving really stops it), other
+  scans (category/recent/storage/browse counts/folder size/hash)
+  are cancellable; PROPFIND/update/trash-index/journal/mounts reads
+  are bounded; VideoView stops on release; folder sizes cached
+  (mtime + 60s TTL, invalidated after every mutation).
+- System animations-off respected: NavMotion, selection/paste bar
+  slide-in and tile press become instant when animator duration
+  scale is 0.
+- Photo preview matches the user's reference exactly: white
+  (theme) background, back top-left, centred date + grey time, no
+  filename on top, swipe pager + pinch zoom, bottom Send / Edit /
+  Delete / More. Edit = external editor (ACTION_EDIT + grants,
+  honest no-editor message). More popup anchored bottom-right:
+  Add/Remove favorites (persisted bookmarks, shown in Recent +
+  Browse Favorites), Set as wallpaper (system crop/chooser),
+  View in Gallery, Open in another app, Details (name/path/size/
+  dates/type/dimensions), then Rename/Copy/Move. Delete keeps the
+  Recycle Bin confirmation (now with total size) and returns to
+  the list at its exact scroll position; deleted/renamed rows are
+  purged from listing caches so nothing stale flashes.
+- Video preview matches the user's reference: back + rotate
+  top-right (orientation toggle, position preserved), tap
+  play/pause, filmstrip thumbnail scrubber (12 bounded frames off
+  main thread, drag/tap seek, position indicator, seek-bar
+  fallback), current/total time, bottom volume/mute, large
+  pause/play, More. More = Additional settings sheet: Loop one
+  toggle, Playback speed 0.5/0.75/1/1.25/1.5/2x (both real,
+  session-remembered), Close, plus Send/Delete/Details/Open in
+  another app/Add to favorites.
+- One-handed front actions elsewhere: selection actions moved to
+  a bottom bar (Copy/Move/Share/Delete/More, count visible,
+  Select all + Rename in More); paste is a bottom Paste here/
+  Cancel bar (breadcrumb/overflow/new-sheet duplicates removed);
+  audio/PDF/text/unknown preview bottom Info/Share/Rename/
+  Open with/Delete; Recycle Bin Empty bin (+ size) and selection
+  Restore/Select all/Clear/Delete at the bottom; Cloud Add
+  account + connect button pinned bottom; remote Upload/New
+  folder/Refresh bottom; Search Clear/Cancel search above the
+  keyboard; Storage Recycle Bin/Clear cache and Settings
+  Updates/Add cloud/Recycle Bin bottom bars. Browse/Recent
+  reference header (search/tune/more) unchanged; no swipe
+  actions (accidental-delete risk, row chevron + sheets stay).
+- Tests: PerfTest added (bounded read incl. probe-byte limit,
+  sample maths, cache bounds/LRU, chunk listing + lazy counts,
+  cancellation seams, folder-size cache, animations-off) —
+  count in TASK.md/QA evidence. Signed FileSpace-v0.1.7.apk
+  (code 8), same key, no new permission/SDK/network, icon
+  Option 1 unchanged. Phone launch + one-handed feel UNVERIFIED.
+
+## 2026-12-25 (v0.1.6, Batch C — security hardening)
+- WebDAV credential pinning: every request URL (including
+  server-supplied PROPFIND hrefs and the MOVE Destination) must stay
+  on the account's exact https origin (scheme + host + effective
+  port) before the Basic-auth header is attached. Other-host hrefs,
+  http downgrades, different ports, protocol-relative host changes
+  and embedded credentials are refused with an honest error naming
+  that the password was not sent. Plain http:// server URLs are
+  refused in the Add-account UI and in the client (no localhost
+  exception); an old http account fails with a clear re-add message.
+- Untrusted-name sanitisation: single `safeChildName` (path
+  components stripped, control/FAT-invalid chars replaced, reserved
+  names prefixed, 255-byte cap) + `safeChildFile` canonical
+  containment, applied to server/SAF/picker names in copy target
+  names, trash stored names + SAF tree copy + restore, cloud
+  download/upload/rename names, SAF create/rename choke point, and
+  low-level temp writers (traversal targets refused). Sanitised
+  collisions are deduped keep-both, never overwritten.
+- Backup exclusion fixed: `shared_prefs/filespace_cloud.xml`
+  (credentials + account metadata) excluded from Auto Backup,
+  cloud backup and device transfer. Policy decision: settings/
+  bookmarks/recents/searches/SAF places live in one mixed prefs
+  file, so `filespace_settings.xml` is excluded whole too (settings
+  re-chosen, cloud accounts re-added on a new phone); journal,
+  update downloads and the Recycle Bin also excluded. The old
+  ineffective `datastore/` exclusion is gone.
+- FileProvider narrowed: cache root removed, internal/external
+  app-files roots limited to `updates/` (journal, cloud temps and
+  Recycle Bin are not shareable). `external-path "."` remains —
+  required to share/open the user's own files anywhere in primary
+  shared storage; per-URI read grants only, provider not exported,
+  no root-path (SD/USB share via SAF content URIs).
+- Release build fails loudly without the dedicated keystore (no
+  debug-signing fallback; verified in a keystore-less copy, debug
+  variant unaffected).
+- Main-thread IO fixed: paste decisions + existing-names on IO,
+  places computed on IO and cached (composition is a cache read),
+  cloud account + password loaded on IO, bin directory resolved
+  once on IO instead of per bin row, upload picker query on IO.
+- Exported-component audit: only MainActivity (launcher) exported
+  in app code; FileProvider not exported; no PendingIntent, no
+  services. Merged manifest also carries AndroidX
+  ProfileInstallReceiver (exported, DUMP-permission protected).
+- Batch A leftovers closed: cloud download writes via temp +
+  rename with size verify; Downloads save sanitises the name,
+  deletes the pending MediaStore row on failure (API 29+), and
+  pre-29 uses temp+rename keep-both instead of silent overwrite;
+  trash SAF restore uses temp document/folder + rename, deletes a
+  replace target only after the restored copy is complete, and
+  cleans partial temps (bin copy kept on failure).
+- Tests 94/94 (78 + 16 new SecurityTest: href pinning same/other
+  host, http downgrade, port, sanitisation traversal, containment
+  in temp folders, backup/provider XML). Signed
+  FileSpace-v0.1.6.apk (code 7), same certificate as v0.1.5,
+  permissions identical, icon unchanged Option 1. Phone launch +
+  live-server UNVERIFIED.
+
+## 2026-12-25 (v0.1.5, Batch B — operation engine)
+- Real progress dialog for copy/move/delete/trash/restore/permanent
+  bin delete: bytes done/total, %, speed, ETA, items done/remaining,
+  current item. Cancel actually stops between and within files
+  (Batch A cancel seam), cleans temp partials, keeps sources and old
+  destinations; cancelled folder deletes report partial honestly.
+  One operation at a time. Compose haptics on long-press/delete/
+  cancel — no VIBRATE permission, no sounds.
+- Per-item summary report dialog (done/skipped/failed/cancelled/
+  unknown with reasons + notes) whenever anything needs explaining;
+  clean runs keep a one-line snackbar. One failure never aborts the
+  batch.
+- Modified dates preserved where the filesystem allows: path
+  copy/move (files + folder trees), trash move/restore, cloud
+  download (MediaStore DATE_MODIFIED / path stamp). SAF destinations
+  cannot set dates through the picker — stated in the report notes.
+- MediaStore scan after path copy/move/rename/delete/trash/restore/
+  create (and pre-API-29 cloud download) so galleries/Recent stay
+  correct; temp partials and the Recycle Bin are never scanned.
+- Process-death journal in app-private storage (backup-excluded):
+  planned/in-progress items recorded before and during the operation;
+  on next launch an unfinished journal shows a clear stopped report
+  (done/failed/unknown/never-started), temp partials in destination
+  folders are removed and named, replace-backup leftovers are named
+  and kept. Decision: in-app engine + journal, NO foreground service
+  and no new permission (FGS would need FOREGROUND_SERVICE/dataSync
+  limits + a persistent notification; WorkManager a new dependency).
+  Long ops therefore still stop if Android kills the app — now
+  reported, never silent.
+- Cross-volume move copy-verify-delete confirmed: destination exists
+  + exact size verified before source deletion (path and SAF file;
+  SAF folder verified per child); mismatch keeps the source.
+- Trash index hardened: index entry saved BEFORE the move (rolled
+  back on failure), launch/bin-open orphan scan adopts bin files
+  with no index entry (restore falls back to Download), permanent
+  delete removes files before index save so deleted items never
+  resurrect.
+- Tests 78/78 (61 + 17 new OperationsTest, temp folders only).
+  Signed FileSpace-v0.1.5.apk (code 6), same certificate as v0.1.4,
+  permissions identical, icon unchanged Option 1. Phone launch
+  UNVERIFIED.
+
+## 2026-12-25 (v0.1.4, Batch A — stop data loss in copy/move)
+- Folder into itself/descendant blocked in paste UI and engine
+  (canonical path check; SAF document-id check where ids are
+  path-like). Move into the same folder is a no-op; copy into the
+  same folder auto keep-both — an item never replaces itself.
+- Temp-file + rename writes for path destinations (files and whole
+  folder trees); SAF destinations create a temp document, verify,
+  then rename where the provider supports it — if rename is refused
+  the completed temp copy is kept and named in the result, never
+  deleted. Replace swaps via backup rename: the old destination is
+  never deleted before the new copy is complete and size-verified,
+  and is restored if the swap fails. Partial temp files/trees are
+  cleaned on failure and cancel.
+- Free-space pre-check before paste (StatFs for path destinations,
+  folder totals computed; SAF free space unknown and reported as
+  unchecked, never invented). Same-filesystem moves rename instead
+  of copying. FAT32 4 GB guard where the filesystem type is
+  detectable (/proc/mounts); FAT invalid characters, trailing
+  dot/space, reserved names and 255-byte name limit enforced for
+  create/rename/copy targets; case-only rename via temp name.
+- A failed child inside a folder copy fails the whole item, removes
+  the partial temp tree, keeps any old destination intact and names
+  the failed child — no silent partial success.
+- Tests 61/61 (35 existing + 26 new SafeCopyTest, destructive cases
+  in JUnit TemporaryFolder only; JUnitCore route). Signed
+  FileSpace-v0.1.4.apk (code 5), same certificate as v0.1.3,
+  permissions identical, icon unchanged Option 1. Phone launch
+  UNVERIFIED. Still open from audit: trash/cloud-download writes
+  (not Batch A scope), progress/cancel UI + journal (Batch B).
+
 ## 2026-12-25 (v0.1.3, user phone-test fixes 3)
 - Equal compact Type tiles: Docs/Images/Videos/Music (and expanded
   Downloads/APKs/Archives/Large) are a true 2-column grid — every
