@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SEC-003: secrets, caches and downloads never leave the device via
+     Auto Backup. Settings/bookmarks (datastore) may back up. -->
+<full-backup-content>
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="updates/" />
+    <exclude domain="external" path="updates/" />
+</full-backup-content>

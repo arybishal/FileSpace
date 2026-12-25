@@ -1,0 +1,15 @@
+*.iml
+.gradle/
+local.properties
+/build/
+/app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+keystore/
+*.jks
+*.keystore
+*.apk
+*.aab
+_qa-evidence/
+.muse-github-snapshot-sync.json

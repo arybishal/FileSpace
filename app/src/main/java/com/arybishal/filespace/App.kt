@@ -1,0 +1,1098 @@
+package com.arybishal.filespace
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+sealed class Route {
+    data class Browser(val place: Place, val startId: String, val startLabel: String) : Route()
+    data class Category(val category: FileEngine.Category) : Route()
+    object Search : Route()
+    object Transfers : Route()
+    data class Preview(val item: FsItem, val siblings: List<FsItem>) : Route()
+    object AllBookmarks : Route()
+    object AllRecents : Route()
+    object RecentAll : Route()
+    object RecycleBin : Route()
+    object Cloud : Route()
+    object Storage : Route()
+    object Settings : Route()
+}
+
+// Reference bottom bar: exactly two tabs, Recent and Browse.
+// Cloud / Storage / Settings / Recycle Bin / Transfers live in the
+// header menu and as pushed routes — no feature removed.
+enum class Tab(val label: String, val icon: ImageVector) {
+    RECENT("Recent", FsIcons.Clock), BROWSE("Browse", FsIcons.Folder),
+}
+
+class AppState(
+    val context: Context,
+    val store: Store,
+    val scope: CoroutineScope,
+) {
+    var settings by mutableStateOf(AppSettings())
+    var bookmarks by mutableStateOf<List<Bookmark>>(emptyList())
+    var recents by mutableStateOf<List<RecentItem>>(emptyList())
+    var safPlaces by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    var folderPrefs by mutableStateOf<Map<String, FolderPrefs>>(emptyMap())
+    var recentSearches by mutableStateOf<List<String>>(emptyList())
+    var clipboard by mutableStateOf<List<FsItem>>(emptyList())
+    var clipboardMove by mutableStateOf(false)
+    var snackbar: (String) -> Unit = {}
+    var openRoute: (Route) -> Unit = {}
+    var goBack: () -> Unit = {}
+    var switchTab: (Tab) -> Unit = {}
+    var resumeTick by mutableStateOf(0)
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val new = transform(settings)
+        settings = new
+        scope.launch { store.update({ new }, settings) }
+    }
+
+    fun addRecent(item: FsItem) {
+        val entry = RecentItem(item.placeId, item.id, item.name, item.isFolder, System.currentTimeMillis())
+        recents = (listOf(entry) + recents.filterNot { it.itemId == item.id }).take(200)
+        scope.launch { store.saveRecents(recents) }
+    }
+
+    fun isBookmarked(item: FsItem) = bookmarks.any { it.itemId == item.id }
+
+    fun toggleBookmark(item: FsItem) {
+        bookmarks = if (isBookmarked(item)) bookmarks.filterNot { it.itemId == item.id }
+        else bookmarks + Bookmark(item.placeId, item.id, item.name, item.isFolder, System.currentTimeMillis())
+        scope.launch { store.saveBookmarks(bookmarks) }
+        snackbar(if (isBookmarked(item)) "Bookmarked ${item.name}" else "Bookmark removed")
+    }
+
+    fun prefsFor(folderId: String): FolderPrefs =
+        folderPrefs[folderId] ?: FolderPrefs(
+            sortKey = settings.defaultSort, ascending = settings.sortAscending,
+            foldersFirst = settings.foldersFirst, viewMode = settings.defaultView,
+        )
+
+    fun savePrefs(folderId: String, prefs: FolderPrefs) {
+        folderPrefs = folderPrefs + (folderId to prefs)
+        scope.launch { store.saveFolderPrefs(folderPrefs) }
+    }
+
+    fun places(): List<Place> = FileEngine.places(context, safPlaces)
+
+    fun openItem(item: FsItem, siblings: List<FsItem>) {
+        addRecent(item)
+        if (item.isFolder) {
+            val place = places().firstOrNull { it.id == item.placeId }
+                ?: Place(item.placeId, "Folder", PlaceKind.INTERNAL, item.id)
+            openRoute(Route.Browser(place, item.id, item.name))
+        } else {
+            openRoute(Route.Preview(item, siblings))
+        }
+    }
+}
+
+fun hasMediaPermission(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= 33) {
+        listOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_MEDIA_AUDIO)
+            .any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED } ||
+            (Build.VERSION.SDK_INT >= 34 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED)
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+}
+
+fun mediaPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 34) arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    else if (Build.VERSION.SDK_INT >= 33) arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_AUDIO)
+    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+
+@Composable
+fun FileSpaceRoot() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { Store(context.applicationContext) }
+    val state = remember { AppState(context.applicationContext, store, scope) }
+    val settings by store.settings.collectAsState(initial = AppSettings())
+    val bookmarks by store.bookmarks.collectAsState(initial = emptyList())
+    val recents by store.recents.collectAsState(initial = emptyList())
+    val safPlaces by store.safPlaces.collectAsState(initial = emptyList())
+    val folderPrefs by store.folderPrefs.collectAsState(initial = emptyMap())
+    val recentSearches by store.recentSearches.collectAsState(initial = emptyList())
+    LaunchedEffect(settings) { state.settings = settings }
+    LaunchedEffect(bookmarks) { state.bookmarks = bookmarks }
+    LaunchedEffect(recents) { state.recents = recents }
+    LaunchedEffect(safPlaces) { state.safPlaces = safPlaces }
+    LaunchedEffect(folderPrefs) { state.folderPrefs = folderPrefs }
+    LaunchedEffect(recentSearches) { state.recentSearches = recentSearches }
+
+    FileSpaceTheme(settings.themeMode, settings.amoled, settings.dynamicColor) {
+        var tab by remember { mutableStateOf(Tab.BROWSE) }
+        var stack by remember { mutableStateOf<List<Route>>(emptyList()) }
+        val snackbarHost = remember { SnackbarHostState() }
+        state.snackbar = { msg -> scope.launch { snackbarHost.showSnackbar(msg) } }
+        state.openRoute = { route -> stack = stack + route }
+        state.goBack = { if (stack.isNotEmpty()) stack = stack.dropLast(1) }
+        state.switchTab = { t -> tab = t; stack = emptyList() }
+
+        // Update check state
+        var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+        var updateStatus by remember { mutableStateOf<String?>(null) }
+        var downloading by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+        var pendingInstall by remember { mutableStateOf<File?>(null) }
+        var showInstallGuide by remember { mutableStateOf(false) }
+
+        fun runUpdateCheck(manual: Boolean) {
+            scope.launch {
+                if (manual) updateStatus = "Checking for updates…"
+                val result = withContext(Dispatchers.IO) { UpdateChecker.check(BuildConfig.VERSION_NAME) }
+                state.updateSettings { it.copy(lastUpdateCheck = System.currentTimeMillis()) }
+                when (result) {
+                    is UpdateCheck.Available -> {
+                        updateStatus = null
+                        if (manual || result.info.version != settings.skippedUpdateVersion) {
+                            updateInfo = result.info
+                        }
+                    }
+                    is UpdateCheck.UpToDate -> if (manual) updateStatus = "FileSpace ${result.current} is the latest version."
+                    is UpdateCheck.Failed -> if (manual) updateStatus = result.message
+                }
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            // Recycle Bin auto-purge: items past 7 days, on every launch.
+            withContext(Dispatchers.IO) { runCatching { Trash.purgeExpired(context) } }
+            // Quiet check at most every 6 hours; never blocks use.
+            if (System.currentTimeMillis() - settings.lastUpdateCheck > 6 * 60 * 60 * 1000) {
+                runUpdateCheck(manual = false)
+            }
+        }
+
+        fun startDownload(info: UpdateInfo) {
+            scope.launch {
+                downloading = 0L to info.apkSize
+                try {
+                    val apk = withContext(Dispatchers.IO) {
+                        UpdateChecker.download(context, info) { done, total ->
+                            scope.launch { downloading = done to total }
+                        }
+                    }
+                    downloading = null
+                    updateInfo = null
+                    if (UpdateChecker.canInstall(context)) {
+                        context.startActivity(UpdateChecker.installIntent(context, apk))
+                    } else {
+                        pendingInstall = apk
+                        showInstallGuide = true
+                    }
+                } catch (e: Exception) {
+                    downloading = null
+                    updateStatus = e.message ?: "Download failed. Try again."
+                }
+            }
+        }
+
+        // Resume install after user grants "install unknown apps".
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    state.resumeTick++ // refresh Recent/Browse/all-files state
+                    val apk = pendingInstall
+                    if (apk != null && UpdateChecker.canInstall(context)) {
+                        pendingInstall = null
+                        showInstallGuide = false
+                        runCatching { context.startActivity(UpdateChecker.installIntent(context, apk)) }
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        val current = stack.lastOrNull()
+
+        // Single root back policy (Navigation.kt decideBack): one press =
+        // one step. Browser registers its own handler for selection /
+        // folder levels / sheets and wins while it is on screen; dialogs
+        // and sheets consume back in their own windows first.
+        var exitArmedAt by remember { mutableStateOf(0L) }
+        BackHandler {
+            val action = decideBack(BackState(
+                routeDepth = stack.size,
+                isHomeTab = tab == Tab.RECENT,
+                exitArmed = System.currentTimeMillis() - exitArmedAt < 2000,
+                consume = !settings.onboardingDone,
+            ))
+            when (action) {
+                BackAction.POP_ROUTE -> stack = stack.dropLast(1)
+                BackAction.GO_HOME_TAB -> tab = Tab.RECENT
+                BackAction.EXIT_PROMPT -> {
+                    exitArmedAt = System.currentTimeMillis()
+                    state.snackbar("Press back again to exit")
+                }
+                BackAction.EXIT -> (context as? Activity)?.finish()
+                else -> { /* dialog/selection/folder handled by child screens */ }
+            }
+        }
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHost) },
+            bottomBar = {
+                if (current == null) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+                        Tab.entries.forEach { t ->
+                            NavigationBarItem(
+                                selected = tab == t,
+                                onClick = { tab = t },
+                                icon = { Icon(t.icon, contentDescription = t.label,
+                                    modifier = Modifier.size(26.dp)) },
+                                label = {
+                                    Text(t.label,
+                                        fontWeight = if (tab == t) FontWeight.Bold
+                                            else FontWeight.Normal)
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    indicatorColor = Color.Transparent,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)
+                .background(MaterialTheme.colorScheme.background)) {
+                when (val route = current) {
+                    null -> when (tab) {
+                        Tab.RECENT -> RecentHomeScreen(state)
+                        Tab.BROWSE -> BrowseScreen(state)
+                    }
+                    is Route.Browser -> BrowserScreen(state, route.place, route.startId, route.startLabel)
+                    is Route.Category -> CategoryScreen(state, route.category)
+                    is Route.Search -> SearchScreen(state)
+                    is Route.Transfers -> TransfersScreen(state)
+                    is Route.Preview -> PreviewScreen(state, route.item, route.siblings)
+                    is Route.AllBookmarks -> BookmarkListScreen(state)
+                    is Route.AllRecents -> RecentListScreen(state)
+                    is Route.RecentAll -> RecentAllScreen(state)
+                    is Route.RecycleBin -> RecycleBinScreen(state)
+                    is Route.Cloud -> CloudScreen(state)
+                    is Route.Storage -> StorageScreen(state)
+                    is Route.Settings -> SettingsScreen(state,
+                        updateStatus = updateStatus,
+                        onCheckUpdate = { runUpdateCheck(manual = true) })
+                }
+            }
+        }
+
+        if (!settings.onboardingDone) {
+            OnboardingDialog(state)
+        }
+
+        updateInfo?.let { info ->
+            AlertDialog(
+                onDismissRequest = { updateInfo = null },
+                title = { Text("Update available: v${info.version}") },
+                text = {
+                    Column {
+                        Text("FileSpace v${info.version} (${formatSize(info.apkSize)}) is ready. " +
+                            "You are on v${BuildConfig.VERSION_NAME}.",
+                            style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(12.dp))
+                        Box(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                            Text(info.notes, style = MaterialTheme.typography.bodySmall)
+                        }
+                        downloading?.let { (done, total) ->
+                            Spacer(Modifier.height(12.dp))
+                            LinearProgressIndicator(
+                                progress = { if (total > 0) done.toFloat() / total else 0f },
+                                modifier = Modifier.fillMaxWidth())
+                            Text("Downloading ${formatSize(done)} of ${formatSize(total)}",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { startDownload(info) }, enabled = downloading == null,
+                        modifier = Modifier.height(48.dp)) { Text("Update now") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            state.updateSettings { it.copy(skippedUpdateVersion = info.version) }
+                            updateInfo = null
+                        }) { Text("Skip this version") }
+                        TextButton(onClick = { updateInfo = null }) { Text("Later") }
+                    }
+                },
+            )
+        }
+
+        if (showInstallGuide) {
+            AlertDialog(
+                onDismissRequest = { showInstallGuide = false },
+                title = { Text("Allow installing FileSpace updates") },
+                text = { Text("Android needs your permission to install the downloaded update. " +
+                    "Tap Open settings, turn on \"Allow from this source\" for FileSpace, then come back — " +
+                    "the install will continue automatically.") },
+                confirmButton = {
+                    Button(onClick = {
+                        runCatching { context.startActivity(UpdateChecker.unknownSourcesIntent(context)) }
+                    }, modifier = Modifier.height(48.dp)) { Text("Open settings") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showInstallGuide = false }) { Text("Not now") }
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RootTopBar(state: AppState, title: String, actions: @Composable RowScope.() -> Unit = {}) {
+    TopAppBar(
+        title = { Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1,
+            overflow = TextOverflow.Ellipsis) },
+        actions = {
+            IconButton(onClick = { state.openRoute(Route.Search) }, modifier = Modifier.size(48.dp)) {
+                Icon(FsIcons.Search, contentDescription = "Search")
+            }
+            IconButton(onClick = { state.openRoute(Route.Transfers) }, modifier = Modifier.size(48.dp)) {
+                Icon(FsIcons.Swap, contentDescription = "Transfers")
+            }
+            actions()
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PushedTopBar(title: String, subtitle: String? = null, onBack: () -> Unit,
+                 actions: @Composable RowScope.() -> Unit = {}) {
+    TopAppBar(
+        title = {
+            Column {
+                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        },
+        navigationIcon = {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(FsIcons.Back, contentDescription = "Back")
+            }
+        },
+        actions = actions,
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background),
+    )
+}
+
+// ---------------- Cloud / Storage / Transfers (honest Step 3/4 states) ----------------
+
+@Composable
+fun CloudScreen(state: AppState) {
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar("Cloud", onBack = state.goBack)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                EmptyState(
+                    "No cloud accounts yet",
+                    "Cloud drives arrive in Step 3, in this order: WebDAV/Nextcloud, Dropbox, " +
+                    "OneDrive, then Google Drive. Only official APIs will be used — no fake accounts, " +
+                    "no password scraping.",
+                )
+            }
+            item { SectionHeader("Planned order") }
+            items(listOf(
+                "WebDAV / Nextcloud / ownCloud" to "First — no review gate, works with your own server",
+                "Dropbox" to "Official API; production approval needed after 50 linked users",
+                "OneDrive" to "Microsoft Graph, multiple accounts",
+                "Google Drive" to "Official API; whole-Drive access needs Google verification",
+            )) { (name, note) ->
+                SettingsRow(FsIcons.Cloud, name, note)
+            }
+            item {
+                Text(
+                    "TeraBox has no official public API, so it is not promised. " +
+                    "MEGA needs licence approval first. Unsupported actions will be hidden or explained, never faked.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun StorageScreen(state: AppState) {
+    val context = LocalContext.current
+    var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
+    var categorySizes by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
+    var largest by remember { mutableStateOf<List<FsItem>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            volumes = FileEngine.volumes(context)
+            val sizes = mutableListOf<Pair<String, Long>>()
+            for ((label, key) in listOf("Images" to "images", "Videos" to "videos", "Audio" to "audio")) {
+                val items = FileEngine.categoryItems(context, key, limit = 5000)
+                if (items.isNotEmpty()) sizes.add(label to items.sumOf { it.size ?: 0 })
+            }
+            categorySizes = sizes
+            largest = FileEngine.categoryItems(context, "large", limit = 20)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar("Storage", onBack = state.goBack)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(volumes) { v ->
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(v.label + if (v.removable) " · removable" else "",
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("${formatSize(v.used)} used · ${formatSize(v.free)} free · ${formatSize(v.total)} total",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(12.dp))
+                        val usedFrac = if (v.total > 0) v.used.toFloat() / v.total else 0f
+                        val mediaFrac = if (v.total > 0 && !v.removable)
+                            (categorySizes.sumOf { it.second }.toFloat() / v.total).coerceAtMost(usedFrac) else 0f
+                        SegmentedBar(listOf(
+                            mediaFrac to MaterialTheme.colorScheme.secondary,
+                            (usedFrac - mediaFrac).coerceAtLeast(0f) to MaterialTheme.colorScheme.primary,
+                            (1f - usedFrac) to MaterialTheme.colorScheme.surfaceVariant,
+                        ))
+                        Spacer(Modifier.height(8.dp))
+                        Text("Media categories are measured from Android's media index. " +
+                            "The rest includes apps and folders FileSpace cannot inspect — shown honestly, not guessed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (categorySizes.isNotEmpty()) {
+                item { SectionHeader("Media by type (measured)") }
+                items(categorySizes) { (label, size) ->
+                    SettingsRow(
+                        when (label) {
+                            "Images" -> FsIcons.Image; "Videos" -> FsIcons.Video; else -> FsIcons.Audio
+                        },
+                        label, formatSize(size))
+                }
+            }
+            item { SectionHeader("Coming in Step 4") }
+            items(listOf(
+                "Treemap" to "Size-proportional map of your storage with drill-down",
+                "Duplicate finder" to "Size → partial hash → full hash. Never auto-deletes",
+                "Largest folders, old downloads, empty folders" to "From a real cancellable scan",
+            )) { (t, s) -> SettingsRow(FsIcons.Chart, t, s) }
+            if (largest.isNotEmpty()) {
+                item { SectionHeader("Largest files (100 MB+)") }
+                items(largest) { item ->
+                    FileListRow(item, selected = false, selectionMode = false,
+                        compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
+                        onTap = { state.openItem(item, largest) },
+                        onLongPress = {}, onOverflow = { state.openItem(item, largest) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TransfersScreen(state: AppState) {
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar("Transfers", onBack = state.goBack)
+        EmptyState(
+            "No transfers yet",
+            "Copy and move inside this phone work today from any folder. " +
+            "The persistent transfer queue for cloud uploads/downloads arrives in Step 3.",
+            actionLabel = "Browse files",
+            onAction = { state.goBack(); state.switchTab(Tab.BROWSE) },
+        )
+    }
+}
+
+// ---------------- Category / bookmarks / recents lists ----------------
+
+@Composable
+fun CategoryScreen(state: AppState, category: FileEngine.Category) {
+    val context = LocalContext.current
+    var items by remember(category.key) { mutableStateOf<List<FsItem>?>(null) }
+    var granted by remember { mutableStateOf(hasMediaPermission(context)) }
+    var actionItem by remember { mutableStateOf<FsItem?>(null) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = hasMediaPermission(context)
+    }
+    LaunchedEffect(category.key, granted) {
+        items = withContext(Dispatchers.IO) { FileEngine.categoryItems(context, category.key) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar(category.label,
+            subtitle = items?.let { "${it.size} items · from Android media index" },
+            onBack = state.goBack)
+        val list = items
+        when {
+            list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            list.isEmpty() && !granted && category.key in setOf("images", "videos", "audio") ->
+                PermissionState(
+                    "Media permission needed",
+                    "Android hides other apps' ${category.label.lowercase()} until you allow media access. " +
+                    "Folder browsing still works without it.",
+                    primaryLabel = "Allow media access",
+                    onPrimary = { permLauncher.launch(mediaPermissions()) },
+                    secondaryLabel = "Continue without",
+                    onSecondary = state.goBack,
+                )
+            list.isEmpty() -> EmptyState("Nothing here",
+                "No ${category.label.lowercase()} found in Android's media index.")
+            else -> LazyColumn(Modifier.fillMaxSize()) {
+                items(list, key = { it.id }) { item ->
+                    FileListRow(item, selected = false, selectionMode = false,
+                        compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
+                        onTap = { state.openItem(item, list) },
+                        onLongPress = { actionItem = item },
+                        onOverflow = { actionItem = item })
+                }
+            }
+        }
+    }
+    actionItem?.let { item ->
+        ItemActionSheet(state, item, items ?: emptyList(),
+            onDismiss = { actionItem = null },
+            onChanged = { state.resumeTick++ })
+    }
+}
+
+@Composable
+fun BookmarkListScreen(state: AppState) {
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar("Bookmarks", onBack = state.goBack)
+        if (state.bookmarks.isEmpty()) {
+            EmptyState("No bookmarks", "Long-press any file or folder and choose Bookmark.")
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(state.bookmarks, key = { it.itemId }) { b ->
+                    SettingsRow(FsIcons.Bookmark, b.label, if (b.isFolder) "Folder" else "File",
+                        onClick = {
+                            state.openItem(FsItem(b.itemId, b.label, b.isFolder, placeId = b.placeId),
+                                emptyList())
+                        },
+                        trailing = {
+                            IconButton(onClick = {
+                                state.toggleBookmark(FsItem(b.itemId, b.label, b.isFolder, placeId = b.placeId))
+                            }, modifier = Modifier.size(48.dp)) {
+                                Icon(FsIcons.Close, contentDescription = "Remove bookmark")
+                            }
+                        })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RecentListScreen(state: AppState) {
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar("Recent files", onBack = state.goBack,
+            actions = {
+                if (state.recents.isNotEmpty()) {
+                    TextButton(onClick = {
+                        state.recents = emptyList()
+                        state.scope.launch { state.store.saveRecents(emptyList()) }
+                    }) { Text("Clear") }
+                }
+            })
+        if (state.recents.isEmpty()) {
+            EmptyState("No recents yet", "Files and folders you open will appear here.")
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(state.recents, key = { it.itemId + it.openedAt }) { r ->
+                    SettingsRow(
+                        if (r.isFolder) FsIcons.Folder else FsIcons.forKind(kindOf(r.name, null, false)),
+                        r.name, formatDateTime(r.openedAt),
+                        onClick = {
+                            state.openItem(FsItem(r.itemId, r.name, r.isFolder, placeId = r.placeId),
+                                emptyList())
+                        })
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Search ----------------
+
+@Composable
+fun SearchScreen(state: AppState) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var kindFilter by remember { mutableStateOf<FileKind?>(null) }
+    var results by remember { mutableStateOf<List<FsItem>?>(null) }
+    var truncated by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    fun runSearch() {
+        job?.cancel()
+        if (query.isBlank() && kindFilter == null) { results = null; return }
+        searching = true
+        job = state.scope.launch {
+            kotlinx.coroutines.delay(300) // debounce typing
+            val filter = SearchFilter(query = query, kind = kindFilter)
+            val roots = FileEngine.volumes(context).map { File(it.path) }
+            val (found, trunc) = withContext(Dispatchers.IO) {
+                FileEngine.searchLocal(roots, filter, state.settings.showHidden)
+            }
+            // Also search media categories by name (works without all-files access).
+            val media = withContext(Dispatchers.IO) {
+                listOf("images", "videos", "audio", "documents")
+                    .flatMap { FileEngine.categoryItems(context, it, limit = 1000) }
+                    .filter { filter.matches(it) }
+            }
+            results = (found + media).distinctBy { it.name + (it.size ?: 0) }
+                .sortedBy { it.name.lowercase() }
+            truncated = trunc
+            searching = false
+            if (query.isNotBlank()) {
+                val newList = (listOf(query.trim()) + state.recentSearches).distinct().take(20)
+                state.recentSearches = newList
+                state.store.saveRecentSearches(newList)
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = state.goBack, modifier = Modifier.size(48.dp)) {
+                Icon(FsIcons.Back, contentDescription = "Back")
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it; runSearch() },
+                placeholder = { Text("Search files…") },
+                leadingIcon = { Icon(FsIcons.Search, null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    { IconButton(onClick = { query = ""; results = null }) {
+                        Icon(FsIcons.Close, contentDescription = "Clear search") } }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val chips = listOf<Pair<String, FileKind?>>(
+                "All" to null, "Images" to FileKind.IMAGE, "Videos" to FileKind.VIDEO,
+                "Audio" to FileKind.AUDIO, "Docs" to FileKind.DOCUMENT, "APKs" to FileKind.APK)
+            chips.forEach { (label, kind) ->
+                FilterChip(
+                    selected = kindFilter == kind,
+                    onClick = { kindFilter = kind; runSearch() },
+                    label = { Text(label) },
+                )
+            }
+        }
+        when {
+            searching -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text("Searching this phone…", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            results == null -> {
+                if (state.recentSearches.isNotEmpty()) {
+                    SectionHeader("Recent searches")
+                    state.recentSearches.forEach { q ->
+                        SettingsRow(FsIcons.Clock, q, onClick = { query = q; runSearch() })
+                    }
+                } else {
+                    EmptyState("Search this phone",
+                        "Search by name or extension, for example \"report\" or \".pdf\". " +
+                        "Cloud search arrives with cloud accounts in Step 3.")
+                }
+            }
+            results!!.isEmpty() -> EmptyState("No results",
+                "Nothing matched \"$query\". Try a shorter name or clear the type filter.")
+            else -> LazyColumn(Modifier.fillMaxSize()) {
+                item {
+                    Text("${results!!.size} results · live search on this phone" +
+                        if (truncated) " · stopped early, results may be partial" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp))
+                }
+                items(results!!, key = { it.id }) { item ->
+                    FileListRow(item, selected = false, selectionMode = false,
+                        compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
+                        locationLine = FileEngine.displayPath(item),
+                        onTap = { state.openItem(item, results!!) },
+                        onLongPress = {}, onOverflow = { state.openItem(item, results!!) })
+                }
+            }
+        }
+    }
+}
+
+// ---------------- Settings ----------------
+
+@Composable
+fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> Unit) {
+    val context = LocalContext.current
+    val s = state.settings
+    var cacheBytes by remember { mutableStateOf<Long?>(null) }
+    var showTheme by remember { mutableStateOf(false) }
+    var showView by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
+    var showLicences by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { FileEngine.cacheSize(context) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        PushedTopBar("Settings", onBack = state.goBack)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item { SectionHeader("Appearance") }
+            item {
+                SettingsRow(FsIcons.Palette, "Theme",
+                    value = when (s.themeMode) {
+                        ThemeMode.SYSTEM -> "System"; ThemeMode.LIGHT -> "Light"; ThemeMode.DARK -> "Dark"
+                    },
+                    onClick = { showTheme = true })
+                SettingsRow(FsIcons.Contrast, "AMOLED black", "True-black surfaces in dark theme",
+                    trailing = {
+                        Switch(checked = s.amoled,
+                            onCheckedChange = { v -> state.updateSettings { it.copy(amoled = v) } })
+                    })
+                SettingsRow(FsIcons.Wallpaper, "Dynamic colour", "Use wallpaper colours (Android 12+)",
+                    trailing = {
+                        Switch(checked = s.dynamicColor,
+                            onCheckedChange = { v -> state.updateSettings { it.copy(dynamicColor = v) } })
+                    })
+                SettingsRow(FsIcons.Compact, "Compact rows", "Denser file lists",
+                    trailing = {
+                        Switch(checked = s.compactRows,
+                            onCheckedChange = { v -> state.updateSettings { it.copy(compactRows = v) } })
+                    })
+            }
+            item { SectionHeader("Browsing") }
+            item {
+                SettingsRow(FsIcons.Grid, "Default view",
+                    value = s.defaultView.name.lowercase().replaceFirstChar { it.uppercase() },
+                    onClick = { showView = true })
+                SettingsRow(FsIcons.Sort, "Default sort",
+                    value = s.defaultSort.name.lowercase().replaceFirstChar { it.uppercase() } +
+                        if (s.sortAscending) " ↑" else " ↓",
+                    onClick = { showSort = true })
+                SettingsRow(FsIcons.Folder, "Folders first",
+                    trailing = {
+                        Switch(checked = s.foldersFirst,
+                            onCheckedChange = { v -> state.updateSettings { it.copy(foldersFirst = v) } })
+                    })
+                SettingsRow(FsIcons.Eye, "Show hidden files", "Files starting with a dot",
+                    trailing = {
+                        Switch(checked = s.showHidden,
+                            onCheckedChange = { v -> state.updateSettings { it.copy(showHidden = v) } })
+                    })
+                SettingsRow(FsIcons.Image, "Thumbnails", "Image and video previews in lists",
+                    trailing = {
+                        Switch(checked = s.thumbnails,
+                            onCheckedChange = { v -> state.updateSettings { it.copy(thumbnails = v) } })
+                    })
+            }
+            item { SectionHeader("Permissions") }
+            item {
+                val mediaOk = hasMediaPermission(context)
+                SettingsRow(FsIcons.Image, "Media access",
+                    if (mediaOk) "Allowed — categories can see your media"
+                    else "Not allowed — categories are limited",
+                    value = if (mediaOk) "On" else "Off",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    })
+                val allFiles = state.resumeTick.let { FileEngine.isAllFilesAccess() }
+                SettingsRow(FsIcons.Lock, "All-files access",
+                    if (allFiles) "Allowed — direct folder browsing everywhere Android permits"
+                    else "Off — FileSpace uses the picker + media index. Turn on for full folder browsing.",
+                    value = if (allFiles) "On" else "Off",
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            runCatching {
+                                context.startActivity(Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                    })
+                Text(
+                    "Even with all-files access, Android blocks other apps' folders inside " +
+                    "Android/data and Android/obb. Add one app's folder with the picker below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+            item { SectionHeader("Places & accounts") }
+            item {
+                SettingsRow(FsIcons.FolderOpen, "Added folders",
+                    if (state.safPlaces.isEmpty()) "None yet — add from the Files tab"
+                    else "${state.safPlaces.size} added",
+                    onClick = { state.goBack(); state.switchTab(Tab.BROWSE) })
+                SettingsRow(FsIcons.Cloud, "Cloud accounts", "Arrives in Step 3",
+                    onClick = { state.openRoute(Route.Cloud) })
+            }
+            item { SectionHeader("Storage & cache") }
+            item {
+                SettingsRow(FsIcons.Storage, "Cache",
+                    cacheBytes?.let { formatSize(it) } ?: "Calculating…",
+                    value = "Clear",
+                    onClick = {
+                        state.scope.launch {
+                            val freed = withContext(Dispatchers.IO) { FileEngine.clearCache(context) }
+                            cacheBytes = withContext(Dispatchers.IO) { FileEngine.cacheSize(context) }
+                            state.snackbar("Cache cleared, freed ${formatSize(freed)}")
+                        }
+                    })
+            }
+            item { SectionHeader("Recycle Bin") }
+            item {
+                SettingsRow(FsIcons.Trash, "Recycle Bin",
+                    "Deleted files stay 7 days, then are permanently deleted",
+                    onClick = { state.openRoute(Route.RecycleBin) })
+            }
+            item { SectionHeader("Android folder") }
+            item {
+                val addAppFolder = rememberSafAdder(state)
+                AndroidAccessCard(state) { addAppFolder(true) }
+            }
+            item { SectionHeader("Privacy") }
+            item {
+                SettingsRow(FsIcons.Lock, "Telemetry & ads", "None. No analytics, no ads, no account.",
+                    value = "Off")
+                SettingsRow(FsIcons.Info, "What FileSpace can access",
+                    "Only folders you open, media you allow, and accounts you add later. " +
+                    "Nothing is uploaded without your action.")
+            }
+            item { SectionHeader("About") }
+            item {
+                SettingsRow(FsIcons.Info, "FileSpace", "Local-first file & cloud manager",
+                    value = "v${BuildConfig.VERSION_NAME}")
+                SettingsRow(FsIcons.Refresh, "Check for updates",
+                    updateStatus ?: "Updates come from GitHub Releases (arybishal/FileSpace)",
+                    onClick = onCheckUpdate)
+                SettingsRow(FsIcons.Doc, "Open-source licences", onClick = { showLicences = true })
+            }
+        }
+    }
+
+    if (showTheme) {
+        ChoiceDialog("Theme", listOf("System", "Light", "Dark"),
+            selected = when (s.themeMode) { ThemeMode.SYSTEM -> 0; ThemeMode.LIGHT -> 1; ThemeMode.DARK -> 2 },
+            onDismiss = { showTheme = false },
+            onPick = { i ->
+                state.updateSettings { it.copy(themeMode = ThemeMode.entries[i]) }
+                showTheme = false
+            })
+    }
+    if (showView) {
+        ChoiceDialog("Default view", listOf("List", "Grid", "Details"),
+            selected = s.defaultView.ordinal,
+            onDismiss = { showView = false },
+            onPick = { i ->
+                state.updateSettings { it.copy(defaultView = ViewMode.entries[i]) }
+                showView = false
+            })
+    }
+    if (showSort) {
+        ChoiceDialog("Default sort",
+            listOf("Name A→Z", "Name Z→A", "Size small→big", "Size big→small",
+                "Date old→new", "Date new→old", "Type"),
+            selected = when (s.defaultSort to s.sortAscending) {
+                SortKey.NAME to true -> 0; SortKey.NAME to false -> 1
+                SortKey.SIZE to true -> 2; SortKey.SIZE to false -> 3
+                SortKey.DATE to true -> 4; SortKey.DATE to false -> 5
+                else -> 6
+            },
+            onDismiss = { showSort = false },
+            onPick = { i ->
+                val (key, asc) = when (i) {
+                    0 -> SortKey.NAME to true; 1 -> SortKey.NAME to false
+                    2 -> SortKey.SIZE to true; 3 -> SortKey.SIZE to false
+                    4 -> SortKey.DATE to true; 5 -> SortKey.DATE to false
+                    else -> SortKey.TYPE to true
+                }
+                state.updateSettings { it.copy(defaultSort = key, sortAscending = asc) }
+                showSort = false
+            })
+    }
+    if (showLicences) {
+        AlertDialog(
+            onDismissRequest = { showLicences = false },
+            title = { Text("Open-source licences") },
+            text = {
+                Box(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "FileSpace is built with:\n\n" +
+                        "• Kotlin & Jetpack Compose / Material 3 (Apache License 2.0)\n" +
+                        "• AndroidX Core, Activity, Lifecycle (Apache License 2.0)\n\n" +
+                        "Full licence text: https://www.apache.org/licenses/LICENSE-2.0\n\n" +
+                        "Icons: Google Material icons / Material Symbols (Apache License 2.0).",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLicences = false }) { Text("Close") } },
+        )
+    }
+}
+
+@Composable
+fun ChoiceDialog(title: String, options: List<String>, selected: Int,
+                 onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                options.forEachIndexed { i, label ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(i) }
+                        .padding(vertical = 4.dp).heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = i == selected, onClick = { onPick(i) })
+                        Spacer(Modifier.width(8.dp))
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+// ---------------- Onboarding ----------------
+
+@Composable
+fun OnboardingDialog(state: AppState) {
+    val context = LocalContext.current
+    var page by remember { mutableStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()) { }
+    AlertDialog(
+        onDismissRequest = { },
+        title = {
+            Text(when (page) {
+                0 -> "Welcome to FileSpace"
+                1 -> "What FileSpace can access"
+                else -> "Choose your access"
+            })
+        },
+        text = {
+            Column {
+                Text(when (page) {
+                    0 -> "A local-first file manager for internal storage, SD card, USB and " +
+                        "(soon) your cloud drives. No account, no ads, no telemetry. " +
+                        "Everything local works offline."
+                    1 -> "Android protects other apps' folders inside Android/data and " +
+                        "Android/obb — even all-files access cannot open them directly. " +
+                        "FileSpace can browse the Android folder, and you can add one app's " +
+                        "folder with the system picker."
+                    else -> "Allow media access to see photo/video/audio categories, " +
+                        "or skip and just browse folders. You can change this anytime in Settings."
+                }, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(3) { i ->
+                        Box(Modifier.size(if (i == page) 22.dp else 8.dp, 8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (i == page) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceVariant))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                if (page < 2) page++
+                else state.updateSettings { it.copy(onboardingDone = true) }
+            }, modifier = Modifier.height(48.dp)) {
+                Text(if (page < 2) "Next" else "Start browsing")
+            }
+        },
+        dismissButton = {
+            Row {
+                if (page == 2) {
+                    TextButton(onClick = { permLauncher.launch(mediaPermissions()) }) {
+                        Text("Allow media")
+                    }
+                }
+                TextButton(onClick = {
+                    state.updateSettings { it.copy(onboardingDone = true) }
+                }) { Text("Skip") }
+            }
+        },
+    )
+}
