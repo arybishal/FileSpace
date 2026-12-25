@@ -262,6 +262,26 @@ class CoreLogicTest {
         assertEquals("root", scrollStateKey("  "))
     }
 
+    @Test fun scrollAnchorResolvesByKeyExactly() {
+        val keys = (0 until 50).map { "item-$it" }
+        // Entered folder from row 27 (header 3 => absolute 30), back
+        // must land on the same row even if list reloaded.
+        val anchor = ScrollAnchor("item-27", index = 30, offsetPx = 41)
+        assertEquals(30, resolveAnchorIndex(anchor, keys, headerCount = 3))
+        // Content changed above: key still wins over stale index.
+        val shifted = listOf("new-a", "new-b") + keys
+        assertEquals(32, resolveAnchorIndex(anchor, shifted, headerCount = 3))
+        // Anchored item deleted: fall back to clamped recorded index.
+        val gone = ScrollAnchor("deleted", index = 30, offsetPx = 0)
+        assertEquals(30, resolveAnchorIndex(gone, keys, headerCount = 3))
+        assertEquals(52, resolveAnchorIndex(
+            ScrollAnchor("deleted", index = 999, offsetPx = 0), keys, headerCount = 3))
+        assertEquals(0, resolveAnchorIndex(anchor, emptyList(), headerCount = 3))
+        // No header (folder browser): index is the row itself.
+        assertEquals(27, resolveAnchorIndex(
+            ScrollAnchor("item-27", 27, 12), keys, headerCount = 0))
+    }
+
     @Test fun webDavRootUrls() {
         assertEquals("https://cloud.example.com/remote.php/dav/files/bishal/",
             webDavRootUrl(CloudProvider.NEXTCLOUD, "cloud.example.com", "bishal"))

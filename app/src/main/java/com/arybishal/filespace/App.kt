@@ -11,6 +11,9 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,6 +32,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +105,28 @@ class AppState(
     fun gridState(key: String): LazyGridState =
         gridScrollStates.getOrPut(scrollStateKey(key)) { LazyGridState() }
 
+    // v0.1.3 scroll root-cause fix. v0.1.2 retained LazyListState but
+    // Browse/Recent recomposed on return with data=null, so the list
+    // held only a few placeholder items and Compose clamped the
+    // retained index to near the top before data reloaded. Listings
+    // are now cached in AppState (survives route disposal), screens
+    // initialise from cache and refresh in place without nulling, and
+    // an explicit anchor (item key + pixel offset) is recorded and
+    // re-applied after load as a second guarantee.
+    val scrollAnchors = mutableMapOf<String, ScrollAnchor>()
+    val folderCache = mutableMapOf<String, List<FsItem>>()
+    val categoryCache = mutableMapOf<String, List<FsItem>>()
+    val remoteCache = mutableMapOf<String, List<RemoteItem>>()
+    val browserStacks = mutableMapOf<String, List<Pair<String, String>>>()
+    val remoteStacks = mutableMapOf<String, List<Pair<String, String>>>()
+    var browseCache: List<FsItem>? = null
+    var browseCountsCache: Map<String, Int?> = emptyMap()
+    var recentCache: List<FsItem>? = null
+    var recentAllCache: List<FsItem>? = null
+    var searchCacheQuery: String = ""
+    var searchCacheKind: FileKind? = null
+    var searchCacheResults: List<FsItem>? = null
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val new = transform(settings)
         settings = new
@@ -144,6 +171,114 @@ class AppState(
             openRoute(Route.Preview(item, siblings))
         }
     }
+}
+
+/** Exact scroll anchor: first visible item key + pixel offset. */
+data class ScrollAnchor(val itemKey: String?, val index: Int, val offsetPx: Int)
+
+/** Resolve anchor to an absolute list index. Key wins (content may
+ *  have changed); falls back to the recorded index, clamped. */
+fun resolveAnchorIndex(anchor: ScrollAnchor, keys: List<String>, headerCount: Int): Int {
+    if (keys.isEmpty()) return 0
+    val byKey = anchor.itemKey?.let { keys.indexOf(it) } ?: -1
+    val rel = if (byKey >= 0) byKey else (anchor.index - headerCount).coerceIn(0, keys.lastIndex)
+    return headerCount + rel
+}
+
+/** Record + restore exact scroll position for a list. Restoration
+ *  runs once when real items exist; recording only starts after
+ *  restoration and only while real items are present, so a loading
+ *  placeholder can never overwrite the anchor with a clamped value. */
+@Composable
+fun TrackScrollAnchor(state: AppState, key: String, listState: LazyListState,
+                      keys: List<String>, headerCount: Int = 0) {
+    val anchorKey = scrollStateKey(key)
+    var restored by remember(anchorKey) { mutableStateOf(false) }
+    LaunchedEffect(anchorKey, keys.isNotEmpty()) {
+        if (!restored && keys.isNotEmpty()) {
+            state.scrollAnchors[anchorKey]?.let { anchor ->
+                val target = resolveAnchorIndex(anchor, keys, headerCount)
+                if (listState.firstVisibleItemIndex != target ||
+                    listState.firstVisibleItemScrollOffset != anchor.offsetPx) {
+                    listState.scrollToItem(target, anchor.offsetPx)
+                }
+            }
+            restored = true
+        }
+    }
+    LaunchedEffect(anchorKey, restored, keys) {
+        if (!restored || keys.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            val rel = index - headerCount
+            if (rel in keys.indices) {
+                state.scrollAnchors[anchorKey] = ScrollAnchor(keys[rel], index, offset)
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackGridAnchor(state: AppState, key: String, gridState: LazyGridState,
+                    keys: List<String>) {
+    val anchorKey = scrollStateKey(key)
+    var restored by remember(anchorKey) { mutableStateOf(false) }
+    LaunchedEffect(anchorKey, keys.isNotEmpty()) {
+        if (!restored && keys.isNotEmpty()) {
+            state.scrollAnchors[anchorKey]?.let { anchor ->
+                val target = resolveAnchorIndex(anchor, keys, 0)
+                if (gridState.firstVisibleItemIndex != target ||
+                    gridState.firstVisibleItemScrollOffset != anchor.offsetPx) {
+                    gridState.scrollToItem(target, anchor.offsetPx)
+                }
+            }
+            restored = true
+        }
+    }
+    LaunchedEffect(anchorKey, restored, keys) {
+        if (!restored || keys.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            if (index in keys.indices) {
+                state.scrollAnchors[anchorKey] = ScrollAnchor(keys[index], index, offset)
+            }
+        }
+    }
+}
+
+/** Smooth incoming-screen motion: 240ms slide+fade forward, reverse
+ *  on back, gentle fade on tab switch, fade+scale for preview.
+ *  Incoming only (no outgoing copy), opaque background behind, so
+ *  no flash and the restored list is already in place underneath. */
+@Composable
+fun NavMotion(contentKey: String, depth: Int, preview: Boolean = false,
+              content: @Composable () -> Unit) {
+    var prevDepth by remember { mutableStateOf(depth) }
+    val direction = when {
+        depth > prevDepth -> 1
+        depth < prevDepth -> -1
+        else -> 0
+    }
+    val progress = remember(contentKey) { Animatable(0f) }
+    LaunchedEffect(contentKey) {
+        prevDepth = depth
+        progress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+    }
+    val density = LocalDensity.current
+    val slidePx = with(density) { 44.dp.toPx() }
+    Box(Modifier.fillMaxSize()
+        .background(MaterialTheme.colorScheme.background)
+        .graphicsLayer {
+            val p = progress.value
+            alpha = 0.35f + 0.65f * p
+            translationX = (1f - p) * direction * slidePx
+            if (preview) {
+                val sc = 0.97f + 0.03f * p
+                scaleX = sc; scaleY = sc
+            }
+        }) { content() }
 }
 
 fun hasMediaPermission(context: Context): Boolean {
@@ -339,6 +474,15 @@ fun FileSpaceRoot() {
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)
                 .background(MaterialTheme.colorScheme.background)) {
+              val motionKey = when (val r = current) {
+                  null -> "tab:$tab"
+                  is Route.Browser -> "browser:${r.place.id}:${r.startId}"
+                  is Route.Preview -> "preview:${r.item.id}"
+                  is Route.Category -> "category:${r.category.key}"
+                  is Route.RemoteBrowser -> "remote:${r.accountId}:${r.rootUrl}"
+                  else -> r.javaClass.simpleName
+              }
+              NavMotion(motionKey, stack.size, preview = current is Route.Preview) {
                 when (val route = current) {
                     null -> when (tab) {
                         Tab.RECENT -> RecentHomeScreen(state)
@@ -362,6 +506,7 @@ fun FileSpaceRoot() {
                         updateStatus = updateStatus,
                         onCheckUpdate = { runUpdateCheck(manual = true) })
                 }
+              }
             }
         }
 
@@ -574,7 +719,7 @@ fun TransfersScreen(state: AppState) {
 @Composable
 fun CategoryScreen(state: AppState, category: FileEngine.Category) {
     val context = LocalContext.current
-    var items by remember(category.key) { mutableStateOf<List<FsItem>?>(null) }
+    var items by remember(category.key) { mutableStateOf(state.categoryCache[category.key]) }
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
     val permLauncher = rememberLauncherForActivityResult(
@@ -582,7 +727,8 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
         granted = hasMediaPermission(context)
     }
     LaunchedEffect(category.key, granted) {
-        items = withContext(Dispatchers.IO) { FileEngine.categoryItems(context, category.key) }
+        val fresh = withContext(Dispatchers.IO) { FileEngine.categoryItems(context, category.key) }
+        state.categoryCache[category.key] = fresh; items = fresh
     }
     Column(Modifier.fillMaxSize()) {
         PushedTopBar(category.label,
@@ -605,13 +751,17 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
                 )
             list.isEmpty() -> EmptyState("Nothing here",
                 "No ${category.label.lowercase()} found in Android's media index.")
-            else -> LazyColumn(state = state.listState("category:${category.key}"), modifier = Modifier.fillMaxSize()) {
+            else -> {
+                val ls = state.listState("category:${category.key}")
+                TrackScrollAnchor(state, "category:${category.key}", ls, list.map { it.id })
+                LazyColumn(state = ls, modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { item ->
                     FileListRow(item, selected = false, selectionMode = false,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
                         onTap = { state.openItem(item, list) },
                         onLongPress = { actionItem = item },
                         onOverflow = { actionItem = item })
+                }
                 }
             }
         }
@@ -685,9 +835,9 @@ fun RecentListScreen(state: AppState) {
 @Composable
 fun SearchScreen(state: AppState) {
     val context = LocalContext.current
-    var query by remember { mutableStateOf("") }
-    var kindFilter by remember { mutableStateOf<FileKind?>(null) }
-    var results by remember { mutableStateOf<List<FsItem>?>(null) }
+    var query by remember { mutableStateOf(state.searchCacheQuery) }
+    var kindFilter by remember { mutableStateOf(state.searchCacheKind) }
+    var results by remember { mutableStateOf(state.searchCacheResults) }
     var truncated by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -711,6 +861,8 @@ fun SearchScreen(state: AppState) {
             }
             results = (found + media).distinctBy { it.name + (it.size ?: 0) }
                 .sortedBy { it.name.lowercase() }
+            state.searchCacheQuery = query; state.searchCacheKind = kindFilter
+            state.searchCacheResults = results
             truncated = trunc
             searching = false
             if (query.isNotBlank()) {
@@ -775,7 +927,10 @@ fun SearchScreen(state: AppState) {
             }
             results!!.isEmpty() -> EmptyState("No results",
                 "Nothing matched \"$query\". Try a shorter name or clear the type filter.")
-            else -> LazyColumn(state = state.listState("search"), modifier = Modifier.fillMaxSize()) {
+            else -> {
+                val ls = state.listState("search")
+                TrackScrollAnchor(state, "search", ls, results!!.map { it.id }, headerCount = 1)
+                LazyColumn(state = ls, modifier = Modifier.fillMaxSize()) {
                 item {
                     Text("${results!!.size} results · live search on this phone" +
                         if (truncated) " · stopped early, results may be partial" else "",
@@ -789,6 +944,7 @@ fun SearchScreen(state: AppState) {
                         locationLine = FileEngine.displayPath(item),
                         onTap = { state.openItem(item, results!!) },
                         onLongPress = {}, onOverflow = { state.openItem(item, results!!) })
+                }
                 }
             }
         }

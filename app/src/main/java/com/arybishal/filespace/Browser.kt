@@ -76,7 +76,13 @@ private fun openWith(context: android.content.Context, item: FsItem): String? {
 fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: String) {
     val context = LocalContext.current
     // Folder stack: (folderId, label). Back pops one level, then exits screen.
-    var stack by remember(place.id, startId) { mutableStateOf(listOf(startId to startLabel)) }
+    val stackKey = "${place.id}:$startId"
+    // Persist folder stack in AppState: preview -> back returns to the
+    // exact deep folder, not the route start (v0.1.3).
+    var stack by remember(place.id, startId) {
+        mutableStateOf(state.browserStacks[stackKey] ?: listOf(startId to startLabel))
+    }
+    LaunchedEffect(stack) { state.browserStacks[stackKey] = stack }
     val currentId = stack.last().first
     val currentLabel = stack.last().second
     var items by remember { mutableStateOf<List<FsItem>?>(null) }
@@ -88,9 +94,14 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     val prefs = state.prefsFor(currentId)
     val showHidden = prefs.showHidden ?: state.settings.showHidden
 
+    val cacheKey = "${place.id}:$currentId:${prefs.sortKey}:${prefs.ascending}:" +
+        "${prefs.foldersFirst}:$showHidden:$typeFilter"
     fun load() {
+        // Show cached listing instantly on return; refresh in place.
+        // Never null a list we already have (that clamped scroll).
+        items = state.folderCache[cacheKey]
         state.scope.launch {
-            items = null; errorState = null; permissionState = null
+            errorState = null; permissionState = null
             val result = withContext(Dispatchers.IO) {
                 if (currentId.startsWith("content://")) {
                     FileEngine.listSaf(context, place.id, Uri.parse(currentId))
@@ -99,10 +110,19 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 }
             }
             when (result) {
-                is ListResult.Ok -> items = sortItems(
-                    filterItems(result.items, showHidden, typeFilter), prefs)
-                is ListResult.PermissionDenied -> { permissionState = result.reason; items = emptyList() }
-                is ListResult.Error -> { errorState = result.message; items = emptyList() }
+                is ListResult.Ok -> {
+                    items = sortItems(
+                        filterItems(result.items, showHidden, typeFilter), prefs)
+                    state.folderCache[cacheKey] = items!!
+                }
+                is ListResult.PermissionDenied -> {
+                    permissionState = result.reason
+                    if (items == null) items = emptyList()
+                }
+                is ListResult.Error -> {
+                    errorState = result.message
+                    if (items == null) items = emptyList()
+                }
             }
         }
     }
@@ -370,6 +390,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 }
             }
             val list = items
+            NavMotion("folder:$currentId", stack.size) {
             when {
                 busy != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -413,8 +434,11 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     onAction = { showNewSheet = true },
                 )
                 prefs.viewMode == ViewMode.GRID -> {
+                    val gs = state.gridState("browser-grid:${place.id}:$currentId")
+                    TrackGridAnchor(state, "browser-grid:${place.id}:$currentId", gs,
+                        list.map { it.id })
                     LazyVerticalGrid(
-                        state = state.gridState("browser-grid:${place.id}:$currentId"),
+                        state = gs,
                         columns = GridCells.Adaptive(92.dp),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
@@ -439,7 +463,11 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     }
                 }
                 else -> {
-                    LazyColumn(state = state.listState("browser:${place.id}:$currentId"),
+                    val ls = state.listState("browser:${place.id}:$currentId")
+                    TrackScrollAnchor(state, "browser:${place.id}:$currentId", ls,
+                        list.map { it.id },
+                        headerCount = if (prefs.viewMode == ViewMode.DETAILS) 1 else 0)
+                    LazyColumn(state = ls,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 96.dp)) {
                         if (prefs.viewMode == ViewMode.DETAILS) {
@@ -511,6 +539,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         }
                     }
                 }
+            }
             }
         }
     }

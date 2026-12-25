@@ -2,6 +2,31 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-25 (v0.1.3, user phone-test fixes 3)
+- Equal compact Type tiles: Docs/Images/Videos/Music (and expanded
+  Downloads/APKs/Archives/Large) are a true 2-column grid — every
+  tile fills its column, exactly 64dp tall, 36dp icon square, count
+  line always reserved so Docs matches the others. Root cause:
+  card sized to content inside a weighted Box. Tile press ripple +
+  subtle 0.98 press scale.
+- Scroll restore root-cause fix (v0.1.2 still jumped to top on
+  phone): Browse/Recent recomposed on return with data=null, so the
+  retained LazyListState was clamped by a few placeholder items
+  before reload. Listings now cached in AppState (Browse, Recent,
+  Recent-all, category, search, folder, remote), screens initialise
+  from cache and refresh in place without nulling; explicit scroll
+  anchor (item key + pixel offset) recorded/restored on Browse,
+  Recent, Recent-all, category, search, folder list/grid, remote.
+  Folder/remote navigation stacks persist in AppState, so
+  preview -> back returns to the exact deep folder.
+- Navigation motion: 240ms slide+fade forward, reverse on back,
+  tab crossfade, preview fade+scale, folder open/back inside the
+  browser; opaque background (no flash), restored list already in
+  place under the animation. Dialogs/sheets keep Material motion.
+- Tests 35/35 (JUnitCore; Gradle test executor crashes in this
+  environment). Signed FileSpace-v0.1.3.apk (code 4), same
+  certificate as v0.1.2. Phone launch UNVERIFIED.
+
 ## 2026-12-25 (v0.1.2, user phone-test fixes 2)
 - File access asked once at the start: fresh installs get Welcome →
   "Allow file access" (media permission + all-files system settings,

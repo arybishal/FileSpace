@@ -11,7 +11,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.indication
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -84,31 +91,45 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
     }
 }
 
-/** Reference category card: light-grey rounded card, coloured icon square. */
+/** Reference category tile (v0.1.3 equal compact grid): every tile
+ *  fills its grid column and is exactly 64dp tall, so Docs (no count
+ *  line) is the same size as Images/Videos/Music. Root cause of the
+ *  uneven v0.1.2 tiles: the card sized to its content inside a
+ *  weighted Box instead of filling it. */
 @Composable
 fun CategoryCard(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
                  color: Color, count: Int?, locked: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.98f else 1f, tween(120), label = "tilePress")
     Row(
-        Modifier.clip(RoundedCornerShape(18.dp))
+        Modifier.fillMaxWidth().height(64.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .heightIn(min = 48.dp),
+            .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(color),
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(color),
             contentAlignment = Alignment.Center) {
             Icon(if (locked) FsIcons.Lock else icon, contentDescription = null,
-                tint = Color.White, modifier = Modifier.size(22.dp))
+                tint = Color.White, modifier = Modifier.size(20.dp))
         }
-        Spacer(Modifier.width(10.dp))
-        Column {
-            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-            if (count != null) Text("$count items", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else if (locked) Text("Locked", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            // Count line always reserved: identical height with/without.
+            Text(
+                when {
+                    count != null -> "$count items"
+                    locked -> "Locked"
+                    else -> " "
+                },
+                fontSize = 12.sp, lineHeight = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
     }
 }
@@ -363,7 +384,7 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
 fun RecentHomeScreen(state: AppState) {
     val context = LocalContext.current
     var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
-    var recent by remember { mutableStateOf<List<FsItem>?>(null) }
+    var recent by remember { mutableStateOf(state.recentCache) }
     var binCount by remember { mutableStateOf(0) }
     var binSize by remember { mutableStateOf(0L) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
@@ -378,13 +399,18 @@ fun RecentHomeScreen(state: AppState) {
         withContext(Dispatchers.IO) {
             volumes = FileEngine.volumes(context)
             recent = FileEngine.recentFiles(context, limit = 10)
+            state.recentCache = recent
             val entries = Trash.entries(context)
             binCount = entries.size; binSize = entries.sumOf { it.size }
         }
     }
     Column(Modifier.fillMaxSize()) {
         ReferenceHeader(state, "Recent") { state.openRoute(Route.Settings) }
-        LazyColumn(state = state.listState("recent-home"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        val recentLs = state.listState("recent-home")
+        TrackScrollAnchor(state, "recent-home", recentLs,
+            (recent ?: emptyList()).map { it.id },
+            headerCount = if (mediaGranted) 2 else 3)
+        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 val main = volumes.firstOrNull()
                 Card(
@@ -500,10 +526,11 @@ fun RecentHomeScreen(state: AppState) {
 @Composable
 fun RecentAllScreen(state: AppState) {
     val context = LocalContext.current
-    var recent by remember { mutableStateOf<List<FsItem>?>(null) }
+    var recent by remember { mutableStateOf(state.recentAllCache) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
     LaunchedEffect(state.resumeTick) {
         recent = withContext(Dispatchers.IO) { FileEngine.recentFiles(context, limit = 300) }
+        state.recentAllCache = recent
     }
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Recent files", subtitle = "Newest added to this device first",
@@ -516,13 +543,17 @@ fun RecentAllScreen(state: AppState) {
             list.isEmpty() -> EmptyState("No recent files",
                 "Allow media access in Settings, then download or add a file — " +
                 "it will appear here first.")
-            else -> LazyColumn(state = state.listState("recent-all"), modifier = Modifier.fillMaxSize()) {
+            else -> {
+                val ls = state.listState("recent-all")
+                TrackScrollAnchor(state, "recent-all", ls, list.map { it.id })
+                LazyColumn(state = ls, modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { item ->
                     FileListRow(item, selected = false, selectionMode = false,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
                         onTap = { state.openItem(item, list) },
                         onLongPress = { actionItem = item },
                         onOverflow = { actionItem = item })
+                }
                 }
             }
         }
@@ -542,9 +573,9 @@ fun BrowseScreen(state: AppState) {
     val context = LocalContext.current
     val addFolder = rememberSafAdder(state)
     var expanded by remember { mutableStateOf(false) }
-    var counts by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
+    var counts by remember { mutableStateOf(state.browseCountsCache) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
-    var rootItems by remember { mutableStateOf<List<FsItem>?>(null) }
+    var rootItems by remember { mutableStateOf(state.browseCache) }
     var rootError by remember { mutableStateOf<String?>(null) }
     var binCount by remember { mutableStateOf(0) }
     var showSortSheet by remember { mutableStateOf(false) }
@@ -561,15 +592,23 @@ fun BrowseScreen(state: AppState) {
             counts = FileEngine.categories.associate {
                 it.key to FileEngine.categoryCount(context, it.key)
             }
+            state.browseCountsCache = counts
             when (val r = FileEngine.listPath("internal", internalRoot.absolutePath)) {
                 is ListResult.Ok -> {
                     rootItems = sortItems(
                         filterItems(r.items, state.settings.showHidden, null),
                         FolderPrefs(sortKey, ascending, foldersFirst = true))
+                    state.browseCache = rootItems
                     rootError = null
                 }
-                is ListResult.PermissionDenied -> { rootItems = emptyList(); rootError = r.reason }
-                is ListResult.Error -> { rootItems = emptyList(); rootError = r.message }
+                is ListResult.PermissionDenied -> {
+                    if (state.browseCache == null) rootItems = emptyList()
+                    rootError = r.reason
+                }
+                is ListResult.Error -> {
+                    if (state.browseCache == null) rootItems = emptyList()
+                    rootError = r.message
+                }
             }
             binCount = Trash.entries(context).size
         }
@@ -580,7 +619,10 @@ fun BrowseScreen(state: AppState) {
 
     Column(Modifier.fillMaxSize()) {
         ReferenceHeader(state, "Browse") { showSortSheet = true }
-        LazyColumn(state = state.listState("browse"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        val browseLs = state.listState("browse")
+        TrackScrollAnchor(state, "browse", browseLs,
+            (rootItems ?: emptyList()).map { it.id }, headerCount = 3)
+        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 SectionHeader("Type", if (expanded) "Less" else "More") { expanded = !expanded }
             }

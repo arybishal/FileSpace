@@ -191,7 +191,10 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
     val account = remember(accountId) {
         CloudStore(context).accounts().firstOrNull { it.id == accountId }
     }
-    var stack by remember { mutableStateOf(listOf(rootUrl to title)) }
+    var stack by remember {
+        mutableStateOf(state.remoteStacks[accountId] ?: listOf(rootUrl to title))
+    }
+    LaunchedEffect(stack) { state.remoteStacks[accountId] = stack }
     val (currentUrl, currentLabel) = stack.last()
     var items by remember { mutableStateOf<List<RemoteItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -210,12 +213,15 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
     }
 
     LaunchedEffect(currentUrl, refreshTick) {
-        items = null; error = null
+        items = state.remoteCache["$accountId:$currentUrl"]; error = null
         val c = client()
         if (c == null) { error = "Account or its saved password is missing. Remove and add it again."; return@LaunchedEffect }
         runCatching { withContext(Dispatchers.IO) { c.list(currentUrl) } }
-            .onSuccess { items = it }
-            .onFailure { error = it.message ?: "Could not list this folder."; items = emptyList() }
+            .onSuccess { items = it; state.remoteCache["$accountId:$currentUrl"] = it }
+            .onFailure {
+                error = it.message ?: "Could not list this folder."
+                if (items == null) items = emptyList()
+            }
     }
 
     BackHandler {
@@ -291,8 +297,12 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
                 actionLabel = "Retry", onAction = { refreshTick++ })
             items!!.isEmpty() -> EmptyState("This folder is empty",
                 "Upload a file or create a folder with the icons above.")
-            else -> LazyColumn(
-                state = state.listState("remote:$accountId:$currentUrl"),
+            else -> {
+                val ls = state.listState("remote:$accountId:$currentUrl")
+                TrackScrollAnchor(state, "remote:$accountId:$currentUrl", ls,
+                    items!!.map { it.href })
+                LazyColumn(
+                state = ls,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(items!!, key = { it.href }) { item ->
@@ -331,6 +341,7 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
                                 modifier = Modifier.size(19.dp))
                         }
                     }
+                }
                 }
             }
         }

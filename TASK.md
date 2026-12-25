@@ -9,15 +9,18 @@ Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` ver
   scroll restore on back, compact density, Settings/Cloud "Add cloud
   account" (WebDAV/Nextcloud/ownCloud real; OneDrive/Dropbox/Drive
   pending OAuth registration/review), icon Option 1 locked.
-- **Last verified build:** FileSpace-v0.1.2.apk (code 3, 1,476,943 B),
-  tests 34/34 JUnitCore, same cert as v0.1.1, aapt2 badging +
+- **Last verified build:** FileSpace-v0.1.3.apk (code 4, 1,476,939 B),
+  tests 35/35 JUnitCore, same cert as v0.1.2, aapt2 badging +
   icon resources verified. Phone launch UNVERIFIED.
+  v0.1.3: equal compact Type tiles (64dp), scroll-restore root-cause
+  fix (listing caches + item-key anchors + persisted folder stacks),
+  240ms navigation motion.
 - **Blockers:** [!] phone launch/behaviour UNVERIFIED (no device).
   [!] cloud live-server verification needs a real account.
   [!] keystore private backup still incomplete (local keystore/ safe,
   never delete). GitHub v0.1.2 upload/release handled by parent.
-- **Next task:** user phone retest of v0.1.2 (setup once, card gone,
-  scroll restore, compact look, cloud connect, new icon).
+- **Next task:** user phone retest of v0.1.3 (equal tiles, exact
+  scroll restore folder/preview/tab, folder open/back animation).
 - Step rows below are `[~]` = implemented + compile/unit verified,
   device verification still owed; `[x]` only after phone evidence.
 
