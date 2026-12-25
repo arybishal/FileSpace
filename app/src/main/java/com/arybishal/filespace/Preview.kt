@@ -322,7 +322,7 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f))
                         Button(onClick = { onSave(text!!); original = text!! },
-                            enabled = text != original, modifier = Modifier.height(48.dp)) {
+                            enabled = text != original, modifier = Modifier.heightIn(min = 48.dp)) {
                             Text("Save")
                         }
                     }

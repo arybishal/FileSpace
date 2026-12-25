@@ -216,4 +216,88 @@ class CoreLogicTest {
         assertTrue(isTrashable(FsItem("content://docs/tree/x/document/y",
             "a.txt", false, placeId = "saf:content://docs/tree/x", canWrite = true)))
     }
+
+    // One-time file-access setup (v0.1.2): ask once at start, never re-nag.
+    @Test fun accessSetupShownOnceForExistingInstall() {
+        // Existing install, never shown, not granted -> show once.
+        assertTrue(shouldShowAccessSetup(
+            onboardingDone = true, accessSetupDone = false, allFilesGranted = false))
+        // Fresh install: setup lives inside onboarding, not standalone.
+        assertFalse(shouldShowAccessSetup(
+            onboardingDone = false, accessSetupDone = false, allFilesGranted = false))
+    }
+
+    @Test fun accessSetupGoneAfterGrantOrSkip() {
+        // Granted: never shown again.
+        assertFalse(shouldShowAccessSetup(
+            onboardingDone = true, accessSetupDone = false, allFilesGranted = true))
+        assertFalse(shouldShowAccessSetup(
+            onboardingDone = true, accessSetupDone = true, allFilesGranted = true))
+        // Skipped (setup done, not granted): never re-nagged.
+        assertFalse(shouldShowAccessSetup(
+            onboardingDone = true, accessSetupDone = true, allFilesGranted = false))
+    }
+
+    @Test fun accessSetupSilentlyCompletesWhenAlreadyGranted() {
+        assertTrue(shouldSilentlyCompleteAccessSetup(
+            accessSetupDone = false, allFilesGranted = true))
+        assertFalse(shouldSilentlyCompleteAccessSetup(
+            accessSetupDone = false, allFilesGranted = false))
+        assertFalse(shouldSilentlyCompleteAccessSetup(
+            accessSetupDone = true, allFilesGranted = true))
+    }
+
+    @Test fun browseNeverShowsAccessCard() {
+        for (done in listOf(true, false)) for (granted in listOf(true, false)) {
+            assertFalse(showBrowseAccessCard(done, granted))
+        }
+    }
+
+    @Test fun scrollStateKeysStablePerDestination() {
+        assertEquals(scrollStateKey("browser:internal:/storage/emulated/0/Download"),
+            scrollStateKey("browser:internal:/storage/emulated/0/Download"))
+        assertNotEquals(scrollStateKey("browser:internal:/a"),
+            scrollStateKey("browser:internal:/b"))
+        assertNotEquals(scrollStateKey("browse"), scrollStateKey("recent-home"))
+        assertEquals("root", scrollStateKey("  "))
+    }
+
+    @Test fun webDavRootUrls() {
+        assertEquals("https://cloud.example.com/remote.php/dav/files/bishal/",
+            webDavRootUrl(CloudProvider.NEXTCLOUD, "cloud.example.com", "bishal"))
+        assertEquals("https://cloud.example.com/remote.php/dav/files/bishal/",
+            webDavRootUrl(CloudProvider.OWNCLOUD,
+                "https://cloud.example.com/remote.php/dav/files/bishal/", "bishal"))
+        assertEquals("https://dav.example.com/files/",
+            webDavRootUrl(CloudProvider.WEBDAV, "https://dav.example.com/files", "u"))
+        assertEquals("https://dav.example.com/a%20b.txt",
+            remoteChildUrl("https://dav.example.com/", "a b.txt"))
+    }
+
+    @Test fun propfindParsing() {
+        val xml = """<?xml version="1.0"?>
+        <d:multistatus xmlns:d="DAV:">
+          <d:response><d:href>/remote.php/dav/files/u/</d:href>
+            <d:propstat><d:prop><d:displayname>u</d:displayname>
+            <d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+          </d:response>
+          <d:response><d:href>/remote.php/dav/files/u/Photos/</d:href>
+            <d:propstat><d:prop><d:displayname>Photos</d:displayname>
+            <d:getlastmodified>Wed, 25 Dec 2026 10:00:00 GMT</d:getlastmodified>
+            <d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>
+          </d:response>
+          <d:response><d:href>/remote.php/dav/files/u/report%20final.pdf</d:href>
+            <d:propstat><d:prop><d:displayname>report final.pdf</d:displayname>
+            <d:getcontentlength>12345</d:getcontentlength>
+            <d:getlastmodified>2026-12-24T09:30:00Z</d:getlastmodified>
+            <d:resourcetype/></d:prop></d:propstat>
+          </d:response>
+        </d:multistatus>"""
+        val items = parsePropfind(xml, "/remote.php/dav/files/u/")
+        assertEquals(2, items.size)
+        assertEquals("Photos", items[0].name); assertTrue(items[0].isFolder)
+        assertEquals("report final.pdf", items[1].name)
+        assertFalse(items[1].isFolder); assertEquals(12345L, items[1].size)
+        assertNotNull(items[0].modifiedAt); assertNotNull(items[1].modifiedAt)
+    }
 }

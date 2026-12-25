@@ -43,21 +43,21 @@ import java.io.File
 @Composable
 fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { state.openRoute(Route.Search) }, modifier = Modifier.size(48.dp)) {
-                Icon(FsIcons.Search, contentDescription = "Search", modifier = Modifier.size(27.dp))
+                Icon(FsIcons.Search, contentDescription = "Search", modifier = Modifier.size(23.dp))
             }
             IconButton(onClick = onTune, modifier = Modifier.size(48.dp)) {
-                Icon(FsIcons.Tune, contentDescription = "Sort and view options", modifier = Modifier.size(26.dp))
+                Icon(FsIcons.Tune, contentDescription = "Sort and view options", modifier = Modifier.size(22.dp))
             }
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.More, contentDescription = "More", modifier = Modifier.size(26.dp))
+                    Icon(FsIcons.More, contentDescription = "More", modifier = Modifier.size(22.dp))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(text = { Text("Cloud") },
@@ -78,9 +78,9 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
                 }
             }
         }
-        Text(title, fontSize = 40.sp, fontWeight = FontWeight.Bold,
+        Text(title, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp))
+            modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 2.dp))
     }
 }
 
@@ -92,18 +92,18 @@ fun CategoryCard(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
         Modifier.clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 18.dp)
-            .heightIn(min = 52.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp)).background(color),
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(color),
             contentAlignment = Alignment.Center) {
             Icon(if (locked) FsIcons.Lock else icon, contentDescription = null,
-                tint = Color.White, modifier = Modifier.size(26.dp))
+                tint = Color.White, modifier = Modifier.size(22.dp))
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(10.dp))
         Column {
-            Text(label, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
             if (count != null) Text("$count items", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -170,48 +170,6 @@ fun openAllFilesSettings(context: android.content.Context) {
             runCatching {
                 context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-        }
-    }
-}
-
-/** Honest Android-folder explanation card (Files/Browse + Settings). */
-@Composable
-fun AndroidAccessCard(state: AppState, onAddAppFolder: () -> Unit) {
-    val context = LocalContext.current
-    val allFiles = FileEngine.isAllFilesAccess()
-    Card(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(FsIcons.Android, null, tint = Color(0xFF1B7A43),
-                    modifier = Modifier.size(26.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("Android folder access", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "With all-files access FileSpace can browse the Android folder and " +
-                "everything Android permits (for example Android/media). Android itself " +
-                "blocks other apps' folders inside Android/data and Android/obb — no file " +
-                "manager can open those directly, even with all-files access.\n\n" +
-                "Workaround: add one app's folder with the system picker. Android lets you " +
-                "grant that single folder, and FileSpace saves it as a place.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { openAllFilesSettings(context) },
-                    modifier = Modifier.height(48.dp)) {
-                    Text(if (allFiles) "All-files access: On" else "Allow all-files access")
-                }
-                OutlinedButton(onClick = onAddAppFolder, modifier = Modifier.height(48.dp)) {
-                    Text("Add app folder")
-                }
             }
         }
     }
@@ -340,7 +298,7 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
                     else ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError),
-                modifier = Modifier.height(48.dp)) {
+                modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(when {
                     permanent.isEmpty() -> "Move to Recycle Bin"
                     trashable.isEmpty() -> "Delete permanently"
@@ -426,7 +384,7 @@ fun RecentHomeScreen(state: AppState) {
     }
     Column(Modifier.fillMaxSize()) {
         ReferenceHeader(state, "Recent") { state.openRoute(Route.Settings) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = state.listState("recent-home"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 val main = volumes.firstOrNull()
                 Card(
@@ -438,12 +396,12 @@ fun RecentHomeScreen(state: AppState) {
                 ) {
                     Column(Modifier.padding(18.dp)) {
                         if (main == null) {
-                            Text("Storage", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Storage", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text("Calculating…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(main.label, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(main.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     Text("${formatSize(main.used)} used of ${formatSize(main.total)}",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -469,13 +427,13 @@ fun RecentHomeScreen(state: AppState) {
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                         Column(Modifier.padding(18.dp)) {
                             Text("See the newest files on this device",
-                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text("Allow media access and the latest photo, video, download " +
                                 "or document you add will show here first.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(10.dp))
                             Button(onClick = { permLauncher.launch(mediaPermissions()) },
-                                modifier = Modifier.height(48.dp)) { Text("Allow media access") }
+                                modifier = Modifier.heightIn(min = 48.dp)) { Text("Allow media access") }
                         }
                     }
                 }
@@ -558,7 +516,7 @@ fun RecentAllScreen(state: AppState) {
             list.isEmpty() -> EmptyState("No recent files",
                 "Allow media access in Settings, then download or add a file — " +
                 "it will appear here first.")
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(state = state.listState("recent-all"), modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { item ->
                     FileListRow(item, selected = false, selectionMode = false,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
@@ -622,17 +580,17 @@ fun BrowseScreen(state: AppState) {
 
     Column(Modifier.fillMaxSize()) {
         ReferenceHeader(state, "Browse") { showSortSheet = true }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = state.listState("browse"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 SectionHeader("Type", if (expanded) "Less" else "More") { expanded = !expanded }
             }
             item {
                 Column(
-                    Modifier.padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     shownKeys.chunked(2).forEach { pair ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             pair.forEach { key ->
                                 val (label, icon, color) = categoryCardStyle(key)
                                 val locked = !mediaGranted && key in setOf("images", "videos", "audio")
@@ -651,10 +609,10 @@ fun BrowseScreen(state: AppState) {
             }
             item {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 26.dp, bottom = 6.dp),
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 18.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Internal storage", fontSize = 15.sp,
+                    Text("Internal storage", fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f))
                     IconButton(onClick = { showNewFolder = true }, modifier = Modifier.size(48.dp)) {
@@ -672,25 +630,12 @@ fun BrowseScreen(state: AppState) {
                     }
                 }
                 rootError != null -> item {
-                    Card(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                        Column(Modifier.padding(18.dp)) {
-                            Text("Folder access is off", fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold)
-                            Text(rootError!!, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(onClick = { openAllFilesSettings(context) },
-                                    modifier = Modifier.height(48.dp)) {
-                                    Text("Allow all-files access")
-                                }
-                                OutlinedButton(onClick = { addFolder(false) },
-                                    modifier = Modifier.height(48.dp)) { Text("Add a folder") }
-                            }
-                        }
-                    }
+                    Text(
+                        "Folder access is off — turn on All-files access in " +
+                        "Settings, or add a folder below.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 }
                 list.isEmpty() -> item {
                     Text("Internal storage is empty.",
@@ -748,12 +693,22 @@ fun BrowseScreen(state: AppState) {
             item {
                 Spacer(Modifier.height(14.dp))
                 Button(onClick = { addFolder(false) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(52.dp)) {
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).heightIn(min = 52.dp)) {
                     Icon(FsIcons.Plus, null); Spacer(Modifier.width(8.dp))
                     Text("Add a folder (SD card, USB, other apps)")
                 }
             }
-            item { AndroidAccessCard(state) { addFolder(true) } }
+            item {
+                // No access card here (asked once at setup; Settings shows
+                // status). Only the compact SAF app-folder entry remains.
+                TextButton(onClick = { addFolder(true) },
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                        .heightIn(min = 48.dp)) {
+                    Icon(FsIcons.Android, null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add an app folder (Android/data)", maxLines = 1)
+                }
+            }
             item { SectionHeader("Recycle Bin") }
             item {
                 SettingsRow(FsIcons.Trash, "Recycle Bin",
@@ -815,7 +770,7 @@ fun BrowseScreen(state: AppState) {
                             state.resumeTick++
                         } else error = result
                     }
-                }, modifier = Modifier.height(48.dp)) { Text("Create") }
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Create") }
             },
             dismissButton = {
                 TextButton(onClick = { showNewFolder = false }) { Text("Cancel") }
@@ -910,7 +865,7 @@ fun RecycleBinScreen(state: AppState) {
                 "Files you delete in FileSpace stay here for 7 days, then are " +
                 "permanently deleted automatically. Uninstalling FileSpace also " +
                 "removes the bin.")
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            else -> LazyColumn(state = state.listState("recycle-bin"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(list, key = { it.id }) { entry ->
                     val item = FsItem(
                         id = File(Trash.binDir(context), entry.storedName).absolutePath,
@@ -934,7 +889,7 @@ fun RecycleBinScreen(state: AppState) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { restoreConflict = listOf(entry) },
-                                    enabled = !busy, modifier = Modifier.height(40.dp)) {
+                                    enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
                                     Icon(FsIcons.RestoreFromTrash, null,
                                         modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp)); Text("Restore")
@@ -960,10 +915,10 @@ fun RecycleBinScreen(state: AppState) {
             confirmButton = {
                 Column {
                     Button(onClick = { restoreConflict = null; restore(toRestore, ConflictAction.KEEP_BOTH) },
-                        modifier = Modifier.height(48.dp)) { Text("Keep both") }
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Keep both") }
                     Spacer(Modifier.height(4.dp))
                     OutlinedButton(onClick = { restoreConflict = null; restore(toRestore, ConflictAction.REPLACE) },
-                        modifier = Modifier.height(48.dp)) { Text("Replace") }
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Replace") }
                 }
             },
             dismissButton = {
@@ -994,7 +949,7 @@ fun RecycleBinScreen(state: AppState) {
                 }, colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError),
-                    modifier = Modifier.height(48.dp)) { Text("Delete permanently") }
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Delete permanently") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmPermanent = null }) { Text("Cancel") }
@@ -1023,7 +978,7 @@ fun RecycleBinScreen(state: AppState) {
                 }, colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError),
-                    modifier = Modifier.height(48.dp)) { Text("Empty bin") }
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Empty bin") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") }

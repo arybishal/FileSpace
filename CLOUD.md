@@ -7,6 +7,18 @@ scraping, no embedded confidential secrets** (RULES.md). Capability flags
 here drive UI (CLOUD-010, ARCHITECTURE.md §4): if this file says a provider
 lacks trash/search/share, PRODUCT/UI must not promise it.
 
+
+## Implementation status (v0.1.2, 2026-12-25)
+
+Step 3 first milestone pulled into v0.1.2 at user request:
+WebDAV/Nextcloud/ownCloud add-account is implemented (PROPFIND test,
+AES-GCM/KeyStore password storage, browse/download/upload/mkdir/
+rename/delete, remove account). Nextcloud uses app password +
+`remote.php/dav/files/<user>/` discovery; Login Flow v2 not yet.
+OneDrive/Dropbox/Google Drive remain pending OAuth app
+registration/review — shown honestly in-app, no fake login.
+Live server verification UNVERIFIED until a real account is tested.
+
 ## 1. Verdict summary
 
 | Provider | Verdict | Gate / reason |

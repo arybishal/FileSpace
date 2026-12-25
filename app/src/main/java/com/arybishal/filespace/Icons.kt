@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterList
@@ -106,6 +107,7 @@ object FsIcons {
     val TextFile: ImageVector = Icons.Rounded.Article
     val Unknown: ImageVector = Icons.Rounded.InsertDriveFile
     val Download: ImageVector = Icons.Rounded.Download
+    val Upload: ImageVector = Icons.Rounded.Upload
     val Share: ImageVector = Icons.Rounded.Share
     val Copy: ImageVector = Icons.Rounded.ContentCopy
     val Move: ImageVector = Icons.Rounded.DriveFileMove

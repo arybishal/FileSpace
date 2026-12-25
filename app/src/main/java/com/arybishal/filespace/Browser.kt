@@ -328,7 +328,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         val dest = currentDest()
                         if (dest == null) state.snackbar("This folder cannot receive files.")
                         else startPaste(state.clipboard, dest, state.clipboardMove)
-                    }, modifier = Modifier.height(40.dp)) {
+                    }, modifier = Modifier.heightIn(min = 48.dp)) {
                         Icon(FsIcons.Paste, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Paste ${state.clipboard.size}")
@@ -363,7 +363,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = { addAppFolder(true) },
-                            modifier = Modifier.height(44.dp)) {
+                            modifier = Modifier.heightIn(min = 48.dp)) {
                             Text("Add an app folder")
                         }
                     }
@@ -414,7 +414,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 )
                 prefs.viewMode == ViewMode.GRID -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(104.dp),
+                        state = state.gridState("browser-grid:${place.id}:$currentId"),
+                        columns = GridCells.Adaptive(92.dp),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -438,7 +439,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     }
                 }
                 else -> {
-                    LazyColumn(Modifier.fillMaxSize(),
+                    LazyColumn(state = state.listState("browser:${place.id}:$currentId"),
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 96.dp)) {
                         if (prefs.viewMode == ViewMode.DETAILS) {
                             item {
@@ -612,7 +614,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                             refreshTick++
                         } else nameError = result
                     }
-                }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Create") }
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Create") }
                 if (state.clipboard.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = {
@@ -620,7 +622,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         val dest = currentDest()
                         if (dest == null) state.snackbar("This folder cannot receive files.")
                         else startPaste(state.clipboard, dest, state.clipboardMove)
-                    }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                         Text("Paste ${state.clipboard.size} item(s) here")
                     }
                 }
@@ -804,7 +806,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                             refreshTick++
                         } else nameError = result
                     }
-                }, modifier = Modifier.height(48.dp)) { Text("Rename") }
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rename") }
             },
             dismissButton = {
                 TextButton(onClick = { renameItem = null }) { Text("Cancel") }
@@ -868,10 +870,10 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
             confirmButton = {
                 Column {
                     Button(onClick = { decide(ConflictAction.KEEP_BOTH) },
-                        modifier = Modifier.height(48.dp)) { Text("Keep both") }
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Keep both") }
                     Spacer(Modifier.height(4.dp))
                     OutlinedButton(onClick = { decide(ConflictAction.REPLACE) },
-                        modifier = Modifier.height(48.dp)) { Text("Replace") }
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Replace") }
                 }
             },
             dismissButton = {
@@ -946,7 +948,7 @@ fun PropertiesSheet(state: AppState, item: FsItem, onDismiss: () -> Unit) {
                                 if (hash == null) state.snackbar("Could not read file for hashing.")
                             }
                         },
-                        enabled = !hashing, modifier = Modifier.height(48.dp),
+                        enabled = !hashing, modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text(if (hashing) "Computing hash…" else "Compute SHA-256") }
                 }
             }
@@ -1018,12 +1020,12 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                     Spacer(Modifier.height(20.dp))
                     Button(onClick = {
                         openWith(context, item)?.let { state.snackbar(it) }
-                    }, modifier = Modifier.height(52.dp)) { Text("Open with another app") }
+                    }, modifier = Modifier.heightIn(min = 52.dp)) { Text("Open with another app") }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = {
                         runCatching { shareItemsPublic(context, listOf(item)) }
                             .onFailure { state.snackbar("Share failed: ${it.message}") }
-                    }, modifier = Modifier.height(52.dp)) { Text("Share") }
+                    }, modifier = Modifier.heightIn(min = 52.dp)) { Text("Share") }
                 }
             }
         }

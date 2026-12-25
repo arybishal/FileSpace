@@ -18,6 +18,8 @@ data class AppSettings(
     val sortAscending: Boolean = true,
     val foldersFirst: Boolean = true,
     val onboardingDone: Boolean = false,
+    // One-time file-access setup shown (granted or skipped): never re-nag.
+    val accessSetupDone: Boolean = false,
     val skippedUpdateVersion: String = "",
     val lastUpdateCheck: Long = 0,
 )
@@ -46,9 +48,12 @@ class Store(context: Context) {
         sortAscending = prefs.getBoolean("asc", true),
         foldersFirst = prefs.getBoolean("foldersFirst", true),
         onboardingDone = prefs.getBoolean("onboarded", false),
+        accessSetupDone = prefs.getBoolean("accessSetupDone", false),
         skippedUpdateVersion = prefs.getString("skippedUpdate", "") ?: "",
         lastUpdateCheck = prefs.getLong("lastCheck", 0),
     )
+
+    fun initialSettings(): AppSettings = readSettings()
 
     private val settingsFlow = MutableStateFlow(readSettings())
     val settings: Flow<AppSettings> = settingsFlow
@@ -62,6 +67,7 @@ class Store(context: Context) {
             .putString("view", s.defaultView.name).putString("sort", s.defaultSort.name)
             .putBoolean("asc", s.sortAscending).putBoolean("foldersFirst", s.foldersFirst)
             .putBoolean("onboarded", s.onboardingDone)
+            .putBoolean("accessSetupDone", s.accessSetupDone)
             .putString("skippedUpdate", s.skippedUpdateVersion)
             .putLong("lastCheck", s.lastUpdateCheck)
             .apply()

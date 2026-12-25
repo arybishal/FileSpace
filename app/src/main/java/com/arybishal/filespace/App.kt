@@ -15,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +54,8 @@ sealed class Route {
     object RecentAll : Route()
     object RecycleBin : Route()
     object Cloud : Route()
+    object AddCloud : Route()
+    data class RemoteBrowser(val accountId: String, val rootUrl: String, val title: String) : Route()
     object Storage : Route()
     object Settings : Route()
 }
@@ -80,6 +85,20 @@ class AppState(
     var goBack: () -> Unit = {}
     var switchTab: (Tab) -> Unit = {}
     var resumeTick by mutableStateOf(0)
+    var cloudAccounts by mutableStateOf<List<CloudAccount>>(emptyList())
+    fun refreshCloudAccounts() {
+        scope.launch {
+            cloudAccounts = withContext(Dispatchers.IO) { CloudStore(context).accounts() }
+        }
+    }
+    // Retained per-destination scroll states: back navigation restores
+    // the exact position instead of resetting to top (v0.1.2 fix).
+    val listScrollStates = mutableMapOf<String, LazyListState>()
+    val gridScrollStates = mutableMapOf<String, LazyGridState>()
+    fun listState(key: String): LazyListState =
+        listScrollStates.getOrPut(scrollStateKey(key)) { LazyListState() }
+    fun gridState(key: String): LazyGridState =
+        gridScrollStates.getOrPut(scrollStateKey(key)) { LazyGridState() }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val new = transform(settings)
@@ -156,7 +175,7 @@ fun FileSpaceRoot() {
     val scope = rememberCoroutineScope()
     val store = remember { Store(context.applicationContext) }
     val state = remember { AppState(context.applicationContext, store, scope) }
-    val settings by store.settings.collectAsState(initial = AppSettings())
+    val settings by store.settings.collectAsState(initial = store.initialSettings())
     val bookmarks by store.bookmarks.collectAsState(initial = emptyList())
     val recents by store.recents.collectAsState(initial = emptyList())
     val safPlaces by store.safPlaces.collectAsState(initial = emptyList())
@@ -255,6 +274,15 @@ fun FileSpaceRoot() {
         }
 
         val current = stack.lastOrNull()
+        // One-time file-access setup: asked once at the start, never again.
+        val allFilesGranted = state.resumeTick.let { FileEngine.isAllFilesAccess() }
+        LaunchedEffect(settings.accessSetupDone, allFilesGranted) {
+            if (shouldSilentlyCompleteAccessSetup(settings.accessSetupDone, allFilesGranted)) {
+                state.updateSettings { it.copy(accessSetupDone = true) }
+            }
+        }
+        val showAccessSetup = shouldShowAccessSetup(
+            settings.onboardingDone, settings.accessSetupDone, allFilesGranted)
 
         // Single root back policy (Navigation.kt decideBack): one press =
         // one step. Browser registers its own handler for selection /
@@ -266,7 +294,7 @@ fun FileSpaceRoot() {
                 routeDepth = stack.size,
                 isHomeTab = tab == Tab.RECENT,
                 exitArmed = System.currentTimeMillis() - exitArmedAt < 2000,
-                consume = !settings.onboardingDone,
+                consume = !settings.onboardingDone || showAccessSetup,
             ))
             when (action) {
                 BackAction.POP_ROUTE -> stack = stack.dropLast(1)
@@ -290,10 +318,10 @@ fun FileSpaceRoot() {
                                 selected = tab == t,
                                 onClick = { tab = t },
                                 icon = { Icon(t.icon, contentDescription = t.label,
-                                    modifier = Modifier.size(26.dp)) },
+                                    modifier = Modifier.size(22.dp)) },
                                 label = {
                                     Text(t.label,
-                                        fontWeight = if (tab == t) FontWeight.Bold
+                                        fontSize = 12.sp, fontWeight = if (tab == t) FontWeight.SemiBold
                                             else FontWeight.Normal)
                                 },
                                 colors = NavigationBarItemDefaults.colors(
@@ -326,6 +354,9 @@ fun FileSpaceRoot() {
                     is Route.RecentAll -> RecentAllScreen(state)
                     is Route.RecycleBin -> RecycleBinScreen(state)
                     is Route.Cloud -> CloudScreen(state)
+                    is Route.AddCloud -> AddCloudScreen(state)
+                    is Route.RemoteBrowser -> RemoteBrowserScreen(
+                        state, route.accountId, route.rootUrl, route.title)
                     is Route.Storage -> StorageScreen(state)
                     is Route.Settings -> SettingsScreen(state,
                         updateStatus = updateStatus,
@@ -335,7 +366,9 @@ fun FileSpaceRoot() {
         }
 
         if (!settings.onboardingDone) {
-            OnboardingDialog(state)
+            FileAccessSetupDialog(state, freshInstall = true)
+        } else if (showAccessSetup) {
+            FileAccessSetupDialog(state, freshInstall = false)
         }
 
         updateInfo?.let { info ->
@@ -363,7 +396,7 @@ fun FileSpaceRoot() {
                 },
                 confirmButton = {
                     Button(onClick = { startDownload(info) }, enabled = downloading == null,
-                        modifier = Modifier.height(48.dp)) { Text("Update now") }
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Update now") }
                 },
                 dismissButton = {
                     Row {
@@ -387,7 +420,7 @@ fun FileSpaceRoot() {
                 confirmButton = {
                     Button(onClick = {
                         runCatching { context.startActivity(UpdateChecker.unknownSourcesIntent(context)) }
-                    }, modifier = Modifier.height(48.dp)) { Text("Open settings") }
+                    }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Open settings") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showInstallGuide = false }) { Text("Not now") }
@@ -445,40 +478,6 @@ fun PushedTopBar(title: String, subtitle: String? = null, onBack: () -> Unit,
 // ---------------- Cloud / Storage / Transfers (honest Step 3/4 states) ----------------
 
 @Composable
-fun CloudScreen(state: AppState) {
-    Column(Modifier.fillMaxSize()) {
-        PushedTopBar("Cloud", onBack = state.goBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item {
-                EmptyState(
-                    "No cloud accounts yet",
-                    "Cloud drives arrive in Step 3, in this order: WebDAV/Nextcloud, Dropbox, " +
-                    "OneDrive, then Google Drive. Only official APIs will be used — no fake accounts, " +
-                    "no password scraping.",
-                )
-            }
-            item { SectionHeader("Planned order") }
-            items(listOf(
-                "WebDAV / Nextcloud / ownCloud" to "First — no review gate, works with your own server",
-                "Dropbox" to "Official API; production approval needed after 50 linked users",
-                "OneDrive" to "Microsoft Graph, multiple accounts",
-                "Google Drive" to "Official API; whole-Drive access needs Google verification",
-            )) { (name, note) ->
-                SettingsRow(FsIcons.Cloud, name, note)
-            }
-            item {
-                Text(
-                    "TeraBox has no official public API, so it is not promised. " +
-                    "MEGA needs licence approval first. Unsupported actions will be hidden or explained, never faked.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp))
-            }
-        }
-    }
-}
-
-@Composable
 fun StorageScreen(state: AppState) {
     val context = LocalContext.current
     var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
@@ -498,7 +497,7 @@ fun StorageScreen(state: AppState) {
     }
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Storage", onBack = state.goBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = state.listState("storage"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             items(volumes) { v ->
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(20.dp),
@@ -606,7 +605,7 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
                 )
             list.isEmpty() -> EmptyState("Nothing here",
                 "No ${category.label.lowercase()} found in Android's media index.")
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(state = state.listState("category:${category.key}"), modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { item ->
                     FileListRow(item, selected = false, selectionMode = false,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
@@ -631,7 +630,7 @@ fun BookmarkListScreen(state: AppState) {
         if (state.bookmarks.isEmpty()) {
             EmptyState("No bookmarks", "Long-press any file or folder and choose Bookmark.")
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(state = state.listState("bookmarks"), modifier = Modifier.fillMaxSize()) {
                 items(state.bookmarks, key = { it.itemId }) { b ->
                     SettingsRow(FsIcons.Bookmark, b.label, if (b.isFolder) "Folder" else "File",
                         onClick = {
@@ -666,7 +665,7 @@ fun RecentListScreen(state: AppState) {
         if (state.recents.isEmpty()) {
             EmptyState("No recents yet", "Files and folders you open will appear here.")
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(state = state.listState("recent-list"), modifier = Modifier.fillMaxSize()) {
                 items(state.recents, key = { it.itemId + it.openedAt }) { r ->
                     SettingsRow(
                         if (r.isFolder) FsIcons.Folder else FsIcons.forKind(kindOf(r.name, null, false)),
@@ -776,7 +775,7 @@ fun SearchScreen(state: AppState) {
             }
             results!!.isEmpty() -> EmptyState("No results",
                 "Nothing matched \"$query\". Try a shorter name or clear the type filter.")
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(state = state.listState("search"), modifier = Modifier.fillMaxSize()) {
                 item {
                     Text("${results!!.size} results · live search on this phone" +
                         if (truncated) " · stopped early, results may be partial" else "",
@@ -808,11 +807,12 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
     var showSort by remember { mutableStateOf(false) }
     var showLicences by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
+        state.refreshCloudAccounts()
         cacheBytes = withContext(Dispatchers.IO) { FileEngine.cacheSize(context) }
     }
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Settings", onBack = state.goBack)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = state.listState("settings"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { SectionHeader("Appearance") }
             item {
                 SettingsRow(FsIcons.Palette, "Theme",
@@ -903,8 +903,17 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                     if (state.safPlaces.isEmpty()) "None yet — add from the Files tab"
                     else "${state.safPlaces.size} added",
                     onClick = { state.goBack(); state.switchTab(Tab.BROWSE) })
-                SettingsRow(FsIcons.Cloud, "Cloud accounts", "Arrives in Step 3",
-                    onClick = { state.openRoute(Route.Cloud) })
+                state.cloudAccounts.forEach { account ->
+                    SettingsRow(FsIcons.Cloud, account.label,
+                        "${account.provider.label} · ${account.username}",
+                        onClick = {
+                            state.openRoute(Route.RemoteBrowser(
+                                account.id, account.rootUrl, account.label))
+                        })
+                }
+                SettingsRow(FsIcons.Plus, "Add cloud account",
+                    "WebDAV / Nextcloud / ownCloud",
+                    onClick = { state.openRoute(Route.AddCloud) })
             }
             item { SectionHeader("Storage & cache") }
             item {
@@ -928,7 +937,15 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
             item { SectionHeader("Android folder") }
             item {
                 val addAppFolder = rememberSafAdder(state)
-                AndroidAccessCard(state) { addAppFolder(true) }
+                SettingsRow(FsIcons.Android, "Add an app folder",
+                    "Grant one Android/data app folder with the system picker",
+                    onClick = { addAppFolder(true) })
+                Text(
+                    "Android blocks other apps' Android/data and Android/obb folders " +
+                    "even with all-files access; a single granted app folder works.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
             item { SectionHeader("Privacy") }
             item {
@@ -1033,65 +1050,118 @@ fun ChoiceDialog(title: String, options: List<String>, selected: Int,
     )
 }
 
-// ---------------- Onboarding ----------------
+// ---------------- First-run / one-time file-access setup ----------------
 
+/**
+ * Asked once, right at the start (user feedback 2026-12-25): media +
+ * all-files access in one clear step with Skip. Granted or skipped,
+ * [AppSettings.accessSetupDone] is persisted and no access card or
+ * prompt ever appears again; Settings keeps only the status row.
+ * Returning from the system all-files screen is detected on resume:
+ * if granted, setup completes by itself and the dialog disappears.
+ */
 @Composable
-fun OnboardingDialog(state: AppState) {
+fun FileAccessSetupDialog(state: AppState, freshInstall: Boolean) {
     val context = LocalContext.current
-    var page by remember { mutableStateOf(0) }
+    var page by remember { mutableStateOf(if (freshInstall) 0 else 1) }
+    var awaitingAllFiles by remember { mutableStateOf(false) }
+    var chainToAllFiles by remember { mutableStateOf(false) }
+    val allFiles = state.resumeTick.let { FileEngine.isAllFilesAccess() }
+    val mediaOk = state.resumeTick.let { hasMediaPermission(context) }
+
+    fun finish() {
+        state.updateSettings { it.copy(onboardingDone = true, accessSetupDone = true) }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()) { }
+        ActivityResultContracts.RequestMultiplePermissions()) {
+        if (chainToAllFiles) {
+            chainToAllFiles = false
+            if (!FileEngine.isAllFilesAccess()) {
+                awaitingAllFiles = true
+                openAllFilesSettings(context)
+            }
+        }
+    }
+
+    // Back from system settings with access granted: done, no more asking.
+    LaunchedEffect(allFiles, awaitingAllFiles) {
+        if (awaitingAllFiles && allFiles) finish()
+    }
+
     AlertDialog(
         onDismissRequest = { },
         title = {
-            Text(when (page) {
-                0 -> "Welcome to FileSpace"
-                1 -> "What FileSpace can access"
-                else -> "Choose your access"
-            })
+            Text(if (page == 0) "Welcome to FileSpace" else "Allow file access")
         },
         text = {
             Column {
-                Text(when (page) {
-                    0 -> "A local-first file manager for internal storage, SD card, USB and " +
-                        "(soon) your cloud drives. No account, no ads, no telemetry. " +
-                        "Everything local works offline."
-                    1 -> "Android protects other apps' folders inside Android/data and " +
-                        "Android/obb — even all-files access cannot open them directly. " +
-                        "FileSpace can browse the Android folder, and you can add one app's " +
-                        "folder with the system picker."
-                    else -> "Allow media access to see photo/video/audio categories, " +
-                        "or skip and just browse folders. You can change this anytime in Settings."
-                }, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(3) { i ->
-                        Box(Modifier.size(if (i == page) 22.dp else 8.dp, 8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (i == page) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceVariant))
+                Text(
+                    if (page == 0)
+                        "A local-first file manager for internal storage, SD card, USB " +
+                        "and (soon) your cloud drives. No account, no ads, no telemetry."
+                    else
+                        "FileSpace needs file access to browse your folders and show " +
+                        "recent files. This is asked once, now — never again. " +
+                        "You can change it anytime in Settings.",
+                    style = MaterialTheme.typography.bodyMedium)
+                if (page == 1) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        if (allFiles) "All-files access: On ✓"
+                        else "All-files access: Off",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (mediaOk) "Media access: On ✓" else "Media access: Off",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Android still blocks other apps' Android/data folders; " +
+                        "those can be added one by one later.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (freshInstall) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        repeat(2) { i ->
+                            Box(Modifier.size(if (i == page) 22.dp else 8.dp, 8.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (i == page) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant))
+                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(onClick = {
-                if (page < 2) page++
-                else state.updateSettings { it.copy(onboardingDone = true) }
-            }, modifier = Modifier.height(48.dp)) {
-                Text(if (page < 2) "Next" else "Start browsing")
+                when {
+                    page == 0 -> page = 1
+                    allFiles -> finish()
+                    !mediaOk -> {
+                        chainToAllFiles = true
+                        permLauncher.launch(mediaPermissions())
+                    }
+                    else -> {
+                        awaitingAllFiles = true
+                        openAllFilesSettings(context)
+                    }
+                }
+            }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(when {
+                    page == 0 -> "Next"
+                    allFiles -> "Start browsing"
+                    else -> "Allow file access"
+                }, maxLines = 1)
             }
         },
         dismissButton = {
-            Row {
-                if (page == 2) {
-                    TextButton(onClick = { permLauncher.launch(mediaPermissions()) }) {
-                        Text("Allow media")
-                    }
-                }
-                TextButton(onClick = {
-                    state.updateSettings { it.copy(onboardingDone = true) }
-                }) { Text("Skip") }
+            TextButton(onClick = { finish() },
+                modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(if (page == 0) "Skip" else "Not now", maxLines = 1)
             }
         },
     )

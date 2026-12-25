@@ -2,6 +2,44 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-25 (v0.1.2, user phone-test fixes 2)
+- File access asked once at the start: fresh installs get Welcome →
+  "Allow file access" (media permission + all-files system settings,
+  Skip available); existing installs without all-files access see the
+  one-time setup once on first open after update; already-granted
+  installs see nothing. Granting auto-dismisses the setup on return
+  from system settings. The permanent giant "Android folder access"
+  card in Browse is deleted — Browse never shows an access card again
+  (grant or skip). Settings keeps permission status rows (On/Off +
+  link) and a compact "Add an app folder" row; Browse keeps one
+  compact "Add an app folder (Android/data)" line.
+- Places/title overlap + clipped button text fixed: opaque header
+  background, explicit line heights, all fixed button heights changed
+  to heightIn(min=48dp) so text can never clip.
+- Scroll restore on back: retained LazyList/LazyGrid state per
+  destination (Browse, Recent, category, search, settings, cloud,
+  storage, bin, per-folder browser list/grid, remote folders).
+  Root cause: no list state was retained, so route pop recreated
+  lists at the top. Tapping/selecting never scrolls to top.
+- Compact density pass: titles 40sp Bold → 30sp SemiBold, row names
+  17sp SemiBold → 15sp Medium, smaller tiles/icons/cards/padding
+  across every screen; 48dp touch targets kept.
+- Cloud Add account (Step 3 first milestone pulled forward at user
+  request): visible "Add cloud account" in Settings + Cloud screen.
+  Real WebDAV/Nextcloud/ownCloud connect (PROPFIND test before save),
+  password AES-GCM encrypted via AndroidKeyStore, browse/download to
+  Downloads/upload/new folder/rename/delete, remove account deletes
+  stored password. Nextcloud via app password + remote.php/dav
+  discovery; Login Flow v2 not in this build. OneDrive/Dropbox/Google
+  Drive shown with exact registration/review needs, no fake login.
+  Live server verification UNVERIFIED (no real account tested).
+- Launcher icon Option 1 locked by user 2026-12-25 (yellow folder,
+  white up-arrow, white background): clean vector adaptive icon +
+  monochrome + legacy PNGs mdpi→xxxhdpi (ic_launcher +
+  ic_launcher_round), manifest refs verified in APK resources.
+- Tests 34/34 (JUnitCore). Signed FileSpace-v0.1.2.apk (code 3),
+  same certificate as v0.1.1. Phone launch UNVERIFIED.
+
 ## 2026-12-25 (v0.1.1, user phone-test fixes)
 - Back navigation fixed: one back press = one step (dialog/sheet →
   selection → parent folder → route → Recent tab → double-press exit).

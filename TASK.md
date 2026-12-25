@@ -3,20 +3,22 @@
 Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` verified · `[!]` blocked. Every PRODUCT.md feature ID appears here exactly once as a task; acceptance = PRODUCT.md summary plus the test column. Mock-verified never counts as live-verified (TESTING.md).
 
 ## Current state
-- **Phase:** Step 2 implemented; v0.1.1 user-fix build 2026-12-25
-  (back fix, Material icons, reference UI, Recent-first, Recycle Bin
-  7-day, Android-folder access). Stopped before Step 3.
-  User approved Step 1 + defaults D-1…D-8 (PRODUCT.md §9).
-- **Last verified build:** debug APK + 11/11 JVM unit tests (JUnitCore;
-  Gradle test executor crashes in this environment). Signed release APK
-  `FileSpace-v0.1.0.apk` — see CHANGELOG.md.
-- **Blockers:** [!] phone launch + SAF/SD/USB on real device UNVERIFIED
-  (no device attached 2026-12-25) — user phone test owed before Step 3.
-  Cloud live verification needs Step 3 credentials/review gates.
-- **Next task:** user retests v0.1.1 on phone (back steps, reference UI,
-  Recent-first, bin restore/purge, Android folder) → approve Step 3.
-  GitHub source upload + release still pending Muse App selection.
-- Step 2 rows below are `[~]` = implemented + compile/unit verified,
+- **Phase:** Step 2 + Step 3 first milestone (WebDAV family) pulled
+  into v0.1.2 at user request 2026-12-25. v0.1.2 fixes: access setup
+  once at start + Browse card gone forever, Places overlap/clipping,
+  scroll restore on back, compact density, Settings/Cloud "Add cloud
+  account" (WebDAV/Nextcloud/ownCloud real; OneDrive/Dropbox/Drive
+  pending OAuth registration/review), icon Option 1 locked.
+- **Last verified build:** FileSpace-v0.1.2.apk (code 3, 1,476,943 B),
+  tests 34/34 JUnitCore, same cert as v0.1.1, aapt2 badging +
+  icon resources verified. Phone launch UNVERIFIED.
+- **Blockers:** [!] phone launch/behaviour UNVERIFIED (no device).
+  [!] cloud live-server verification needs a real account.
+  [!] keystore private backup still incomplete (local keystore/ safe,
+  never delete). GitHub v0.1.2 upload/release handled by parent.
+- **Next task:** user phone retest of v0.1.2 (setup once, card gone,
+  scroll restore, compact look, cloud connect, new icon).
+- Step rows below are `[~]` = implemented + compile/unit verified,
   device verification still owed; `[x]` only after phone evidence.
 
 ## Step 1 tasks

@@ -105,7 +105,7 @@ fun FileListRow(
         Modifier.fillMaxWidth()
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
             .combinedClickable(onClick = onTap, onLongClick = onLongPress)
-            .padding(horizontal = 20.dp, vertical = if (compact) 8.dp else 14.dp)
+            .padding(horizontal = 16.dp, vertical = if (compact) 5.dp else 9.dp)
             .semantics {
                 contentDescription = "${item.name}, ${if (item.isFolder) "folder" else item.kind.name.lowercase()}" +
                     (item.size?.let { ", ${formatSize(it)}" } ?: "") +
@@ -117,11 +117,11 @@ fun FileListRow(
             Checkbox(checked = selected, onCheckedChange = { onTap() },
                 modifier = Modifier.size(48.dp))
         } else {
-            FileTile(item, if (compact) 38 else 48, showThumb)
-            Spacer(Modifier.width(16.dp))
+            FileTile(item, if (compact) 32 else 40, showThumb)
+            Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(item.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(item.name, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurface)
             if (meta.isNotEmpty()) {
                 Text(meta, style = MaterialTheme.typography.bodySmall,
@@ -141,7 +141,7 @@ fun FileListRow(
         IconButton(onClick = onOverflow, modifier = Modifier.size(48.dp)) {
             Icon(FsIcons.ChevronR, contentDescription = "More actions for ${item.name}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.size(22.dp))
+                modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -182,14 +182,14 @@ fun FileGridCell(
 
 @Composable
 fun SectionHeader(title: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 26.dp, bottom = 10.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 18.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(title, fontSize = 15.sp,
+        Text(title, fontSize = 13.sp, lineHeight = 17.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
         if (actionLabel != null && onAction != null) {
             Row(Modifier.clickable(onClick = onAction).padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(actionLabel, fontSize = 15.sp,
+                Text(actionLabel, fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Icon(FsIcons.ArrowDropDown, contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -214,7 +214,7 @@ fun EmptyState(title: String, message: String, actionLabel: String? = null, onAc
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
-            Button(onClick = onAction, modifier = Modifier.height(48.dp)) { Text(actionLabel) }
+            Button(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
         }
     }
 }
@@ -234,7 +234,7 @@ fun PermissionState(title: String, message: String, primaryLabel: String, onPrim
         Text(message, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
-        Button(onClick = onPrimary, modifier = Modifier.height(48.dp)) { Text(primaryLabel) }
+        Button(onClick = onPrimary, modifier = Modifier.heightIn(min = 48.dp)) { Text(primaryLabel) }
         if (secondaryLabel != null && onSecondary != null) {
             TextButton(onClick = onSecondary) { Text(secondaryLabel) }
         }
@@ -261,15 +261,15 @@ fun SettingsRow(
     Row(
         Modifier.fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 12.dp)
-            .heightIn(min = 60.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
@@ -292,7 +292,7 @@ fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Stri
               onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 8.dp).heightIn(min = 56.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp).heightIn(min = 50.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val tint = when {
@@ -300,8 +300,8 @@ fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Stri
             destructive -> MaterialTheme.colorScheme.error
             else -> MaterialTheme.colorScheme.onSurface
         }
-        Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.width(16.dp))
+        Icon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+        Spacer(Modifier.width(12.dp))
         Column {
             Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
             if (reason != null) Text(reason, style = MaterialTheme.typography.bodySmall,

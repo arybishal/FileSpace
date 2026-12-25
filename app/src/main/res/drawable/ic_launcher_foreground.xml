@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Icon Option 1 (user pick 2026-12-25): yellow folder, small white
+     up-arrow on the tab, white background. Folder sits inside the
+     adaptive-icon safe zone (24..84 of 108). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Back folder (light teal), offset up-right -->
-    <path android:fillColor="#4FD8C4"
-        android:pathData="M38,30 L54,30 L60,37 L84,37 Q88,37 88,41 L88,66 Q88,70 84,70 L38,70 Q34,70 34,66 L34,34 Q34,30 38,30 Z" />
-    <!-- Front folder (white) -->
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M24,42 L42,42 L48,49 L76,49 Q80,49 80,53 L80,76 Q80,80 76,80 L24,80 Q20,80 20,76 L20,46 Q20,42 24,42 Z" />
-    <!-- Front folder inner line (teal) -->
-    <path android:fillColor="#C9EDE6"
-        android:pathData="M20,58 L80,58 L80,76 Q80,80 76,80 L24,80 Q20,80 20,76 Z" />
-    <!-- Coral transfer dot, bottom-right -->
-    <path android:fillColor="#D64F2A"
-        android:pathData="M82,74 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0" />
+    <!-- Back folder + tab (deeper yellow) -->
+    <path android:fillColor="#F2B705"
+        android:pathData="M24,76 L24,44 Q24,38 30,38 L46,38 Q52,38 54.5,44 L56,47 Q57,49 60,49 L78,49 Q84,49 84,55 L84,76 Z" />
+    <!-- Front folder (bright yellow) -->
+    <path android:fillColor="#FFC90E"
+        android:pathData="M30,53 L78,53 Q84,53 84,59 L84,70 Q84,76 78,76 L30,76 Q24,76 24,70 L24,59 Q24,53 30,53 Z" />
+    <!-- White up-arrow on the tab -->
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="3.4"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M36,48 L36,41.5 M32.6,44.6 L36,41.2 L39.4,44.6" />
 </vector>
