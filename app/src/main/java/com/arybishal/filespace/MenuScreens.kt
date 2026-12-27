@@ -256,7 +256,8 @@ fun FtpScreen(state: AppState) {
                 val address = "ftp://${ip ?: "?"}:${config.port}"
                 Card(shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        GlassTokens.CardAlpha, LocalGlassConfig.current.enabled))),
                     modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         SelectionContainer {
@@ -545,7 +546,8 @@ fun TransfersScreen(state: AppState) {
                     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                            containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        GlassTokens.CardAlpha, LocalGlassConfig.current.enabled)))) {
                         Column(Modifier.padding(16.dp)) {
                             Text(progress.title, style = MaterialTheme.typography.titleMedium)
                             Text(progress.currentName, style = MaterialTheme.typography.bodySmall,
@@ -717,7 +719,8 @@ fun StorageScreen(state: AppState) {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                        containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        GlassTokens.CardAlpha, LocalGlassConfig.current.enabled)))) {
                     Column(Modifier.padding(16.dp)) {
                         Text(v.label + if (v.removable) " · removable" else "",
                             style = MaterialTheme.typography.titleMedium)

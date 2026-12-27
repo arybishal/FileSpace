@@ -1,3 +1,35 @@
+## Liquid Glass supersession (2026-12-26, user order)
+
+iPhone Liquid Glass System (kit: `design/LiquidGlassKit/`, extracted
+from Luma Gallery v0.2.0) applied completely, over the reference
+layout below (layout/labels/compact density/front actions unchanged):
+
+- Tokens exactly as kit (`Glass.kt` GlassTokens): Surface 0.42,
+  Fallback 0.78, Card 0.66, Panel 0.72, Chip 0.58, Dialog 0.90,
+  Highlight 0.35, border 0.55 light / 0.22 dark, blur 10dp, lens
+  20/28dp, button blur 4dp lens 12/24dp, shadows 12/3dp.
+- Crash-safe topology: glass sibling ABOVE the recorded content
+  layer, never inside it. Real recorded blur (platform RenderEffect,
+  API 31+; AGSL lens refraction API 33+): floating Recent/Browse tab
+  pill, folder selection/paste bars, photo/file preview bottom pill
+  — max 2 real-blur surfaces per screen. Cards/tiles/chips/search/
+  header icon buttons/breadcrumbs/FAB/video controls = translucent
+  tint; dialogs/sheets/menus/snackbar/update = DialogAlpha tint via
+  colour-scheme containers (separate windows, never recorded blur).
+  VideoView is a SurfaceView that cannot be recorded, so video
+  chrome is PanelAlpha tint (stated, not faked).
+- Dependency reality: kit Backdrop 2.0.2 needs compileSdk 37.2 /
+  AGP 9.1+ / Kotlin 2.4 / Compose 1.13; this app builds AGP 8.7.3 /
+  Kotlin 2.0.21 / compileSdk 35 from a local mirror without them.
+  Same system implemented natively in `Glass.kt` (GraphicsLayer
+  recording + RenderEffect blur/vibrancy/lens) with the kit element
+  API, so Backdrop can drop in behind that file later.
+- Fallback: API <31, glass off, or any effect failure = tint
+  (Fallback 0.78; cards near-opaque 0.97 when off). Settings →
+  Appearance: Liquid Glass on/off + intensity slider 0.4x-1.6x
+  scaling blur/lens. Colours adapt: light glass #FAFAFA, dark/AMOLED
+  #121212, white border; no yellowish/cream; yellow folders/icon stay.
+
 ## v0.1.1 reference supersession (2026-12-25)
 User supplied a reference screenshot and ordered the UI exactly like it. This supersedes the teal identity below for main browsing UI: white background (no cream), black/grey text, large bold titles, Type category cards (Docs amber, Images purple, Videos purple-blue, Music red), yellow Material folder rows with grey "MM/DD/YYYY | N items" subtitle + chevron, two-tab bottom bar (Recent / Browse), header search/tune/more icons. Dark/AMOLED keep layout with dark surfaces. Material Symbols Rounded icons throughout.
 

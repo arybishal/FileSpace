@@ -158,7 +158,7 @@ fun FileListRow(
     val haptics = LocalHapticFeedback.current
     Row(
         Modifier.fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent)
             .combinedClickable(onClick = onTap, onLongClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongPress()
             })
@@ -211,9 +211,9 @@ fun FileGridCell(
 ) {
     val haptics = LocalHapticFeedback.current
     Column(
-        Modifier.clip(RoundedCornerShape(14.dp))
+        Modifier.glassTint(RoundedCornerShape(18.dp), GlassTokens.CardAlpha)
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerLow)
+                        else Color.Transparent, RoundedCornerShape(18.dp))
             .combinedClickable(onClick = onTap, onLongClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongPress()
             })
@@ -262,8 +262,8 @@ fun SectionHeader(title: String, actionLabel: String? = null, onAction: (() -> U
 @Composable
 fun EmptyState(title: String, message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(72.dp).clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(72.dp).glassTint(RoundedCornerShape(22.dp), GlassTokens.CardAlpha),
+            contentAlignment = Alignment.Center) {
             Icon(FsIcons.FolderOpen, null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(36.dp))
         }
@@ -283,8 +283,8 @@ fun EmptyState(title: String, message: String, actionLabel: String? = null, onAc
 fun PermissionState(title: String, message: String, primaryLabel: String, onPrimary: () -> Unit,
                     secondaryLabel: String? = null, onSecondary: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(72.dp).clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.tertiaryContainer), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(72.dp).glassTint(RoundedCornerShape(22.dp), GlassTokens.CardAlpha),
+            contentAlignment = Alignment.Center) {
             Icon(FsIcons.Lock, null, tint = MaterialTheme.colorScheme.onTertiaryContainer,
                 modifier = Modifier.size(36.dp))
         }
@@ -325,8 +325,8 @@ fun SettingsRow(
             .heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(38.dp).glassTint(RoundedCornerShape(12.dp), GlassTokens.ChipAlpha,
+                shadow = 0.dp), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -394,57 +394,56 @@ data class BottomAction(
     val onClick: () -> Unit,
 )
 
-/** Compact thumb-reach action bar: icon + label, >=48dp targets,
- *  gesture/navigation insets honoured, dark/AMOLED via theme
- *  surface. Visible on first open — never tap-to-reveal only. */
+/** Compact thumb-reach action bar as a floating Liquid Glass pill:
+ *  real recorded blur when a [backdrop] sibling is supplied (the bar
+ *  must sit ABOVE the recorded content layer, never inside it),
+ *  PanelAlpha tint otherwise. Icon + label, >=48dp targets,
+ *  gesture/navigation insets honoured. Visible on first open. */
 @Composable
 fun BottomActionBar(actions: List<BottomAction>, leadingText: String? = null,
-                    plain: Boolean = false) {
+                    plain: Boolean = false, backdrop: GlassBackdrop? = null) {
     val haptics = LocalHapticFeedback.current
-    Surface(color = if (plain) MaterialTheme.colorScheme.background
-                    else MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = if (plain) 0.dp else 3.dp,
-        shadowElevation = if (plain) 0.dp else 6.dp) {
-        Column {
-            if (!plain) HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                Modifier.fillMaxWidth().navigationBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (leadingText != null) {
-                    Text(leadingText, style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp), maxLines = 1)
+    val shape = RoundedCornerShape(28.dp)
+    Box(
+        Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .glassSurface(backdrop, shape,
+                surfaceAlpha = GlassTokens.PanelAlpha)
+            .clip(shape)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (leadingText != null) {
+                Text(leadingText, style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 8.dp), maxLines = 1)
+            }
+            actions.forEach { action ->
+                val tint = when {
+                    !action.enabled ->
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    action.destructive -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurface
                 }
-                actions.forEach { action ->
-                    val tint = when {
-                        !action.enabled ->
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                        action.destructive -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
-                    Column(
-                        Modifier.weight(1f).heightIn(min = 56.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = action.enabled) {
-                                if (action.destructive) haptics.performHapticFeedback(
-                                    HapticFeedbackType.LongPress)
-                                action.onClick()
-                            }
-                            .semantics { contentDescription = action.label }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(action.icon, contentDescription = null, tint = tint,
-                            modifier = Modifier.size(23.dp))
-                        Spacer(Modifier.height(2.dp))
-                        Text(action.label, fontSize = 11.sp, lineHeight = 13.sp,
-                            color = tint, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                    }
+                Column(
+                    Modifier.weight(1f).heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(enabled = action.enabled) {
+                            if (action.destructive) haptics.performHapticFeedback(
+                                HapticFeedbackType.LongPress)
+                            action.onClick()
+                        }
+                        .semantics { contentDescription = action.label }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(action.icon, contentDescription = null, tint = tint,
+                        modifier = Modifier.size(23.dp))
+                    Spacer(Modifier.height(2.dp))
+                    Text(action.label, fontSize = 11.sp, lineHeight = 13.sp,
+                        color = tint, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
             }
         }

@@ -461,7 +461,8 @@ fun FileSpaceRoot() {
     LaunchedEffect(folderPrefs) { state.folderPrefs = folderPrefs }
     LaunchedEffect(recentSearches) { state.recentSearches = recentSearches }
 
-    FileSpaceTheme(settings.themeMode, settings.amoled, settings.dynamicColor) {
+    FileSpaceTheme(settings.themeMode, settings.amoled, settings.dynamicColor,
+            settings.glassEnabled, settings.glassIntensity) {
         var tab by remember { mutableStateOf(Tab.BROWSE) }
         var stack by remember { mutableStateOf<List<Route>>(emptyList()) }
         val snackbarHost = remember { SnackbarHostState() }
@@ -610,36 +611,31 @@ fun FileSpaceRoot() {
         }
 
         Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHost) },
-            bottomBar = {
-                if (current == null) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-                        Tab.entries.forEach { t ->
-                            NavigationBarItem(
-                                selected = tab == t,
-                                onClick = { tab = t },
-                                icon = { Icon(t.icon, contentDescription = t.label,
-                                    modifier = Modifier.size(22.dp)) },
-                                label = {
-                                    Text(t.label,
-                                        fontSize = 12.sp, fontWeight = if (tab == t) FontWeight.SemiBold
-                                            else FontWeight.Normal)
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.onSurface,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    indicatorColor = Color.Transparent,
-                                ),
-                            )
-                        }
+            snackbarHost = {
+                SnackbarHost(snackbarHost) { data ->
+                    Box(Modifier.fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                        .glassTint(RoundedCornerShape(999.dp), GlassTokens.PanelAlpha)
+                        .padding(horizontal = 18.dp, vertical = 12.dp)) {
+                        Text(data.visuals.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             },
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)
                 .background(MaterialTheme.colorScheme.background)) {
+              // Liquid Glass topology: ONLY the screen content is
+              // recorded; the floating nav pill is a sibling ABOVE
+              // that layer and blurs what scrolls under it. Pushed
+              // screens are not recorded at root (their own bars use
+              // tint or their own backdrop) — max 2 real-blur
+              // surfaces per screen.
+              val rootBackdrop = rememberGlassBackdrop()
+              Box(Modifier.fillMaxSize().then(
+                  if (current == null) Modifier.recordGlassContent(rootBackdrop)
+                  else Modifier)) {
               val motionKey = when (val r = current) {
                   null -> "tab:$tab"
                   is Route.Browser -> "browser:${r.place.id}:${r.startId}"
@@ -674,6 +670,49 @@ fun FileSpaceRoot() {
                         updateStatus = updateStatus,
                         onCheckUpdate = { runUpdateCheck(manual = true) })
                 }
+              }
+              }
+              if (current == null) {
+                  // Floating Liquid Glass tab pill (Recent / Browse,
+                  // reference labels + selected-black preserved).
+                  Row(
+                      Modifier.align(Alignment.BottomCenter)
+                          .navigationBarsPadding()
+                          .padding(horizontal = 56.dp, vertical = 10.dp)
+                          .fillMaxWidth()
+                          .heightIn(min = 62.dp)
+                          .glassSurface(rootBackdrop, RoundedCornerShape(999.dp))
+                          .clip(RoundedCornerShape(999.dp))
+                          .padding(horizontal = 6.dp, vertical = 5.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                      Tab.entries.forEach { t ->
+                          val selected = tab == t
+                          Column(
+                              Modifier.weight(1f).heightIn(min = 52.dp)
+                                  .clip(RoundedCornerShape(999.dp))
+                                  .background(
+                                      if (selected) MaterialTheme.colorScheme.onSurface
+                                          .copy(alpha = 0.10f)
+                                      else Color.Transparent,
+                                      RoundedCornerShape(999.dp))
+                                  .clickable { tab = t }
+                                  .padding(vertical = 5.dp),
+                              horizontalAlignment = Alignment.CenterHorizontally,
+                              verticalArrangement = Arrangement.Center,
+                          ) {
+                              Icon(t.icon, contentDescription = t.label,
+                                  tint = if (selected) MaterialTheme.colorScheme.onSurface
+                                         else MaterialTheme.colorScheme.onSurfaceVariant,
+                                  modifier = Modifier.size(22.dp))
+                              Text(t.label, fontSize = 12.sp,
+                                  fontWeight = if (selected) FontWeight.SemiBold
+                                               else FontWeight.Normal,
+                                  color = if (selected) MaterialTheme.colorScheme.onSurface
+                                          else MaterialTheme.colorScheme.onSurfaceVariant)
+                          }
+                      }
+                  }
               }
             }
         }
@@ -991,6 +1030,15 @@ fun SearchScreen(state: AppState) {
                 } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(50),
+                colors = OutlinedTextFieldDefaults.colors(
+                    unfocusedContainerColor = glassSurfaceColor()
+                        .copy(alpha = glassTintAlpha(GlassTokens.ChipAlpha,
+                            LocalGlassConfig.current.enabled)),
+                    focusedContainerColor = glassSurfaceColor()
+                        .copy(alpha = glassTintAlpha(GlassTokens.PanelAlpha,
+                            LocalGlassConfig.current.enabled)),
+                    unfocusedBorderColor = glassBorderColor(),
+                ),
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1004,6 +1052,8 @@ fun SearchScreen(state: AppState) {
                     selected = kindFilter == kind,
                     onClick = { kindFilter = kind; runSearch() },
                     label = { Text(label) },
+                    colors = glassChipColors(),
+                    border = glassChipBorder(kindFilter == kind),
                 )
             }
         }
@@ -1105,6 +1155,33 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                         Switch(checked = s.compactRows,
                             onCheckedChange = { v -> state.updateSettings { it.copy(compactRows = v) } })
                     })
+                SettingsRow(FsIcons.Wallpaper, "Liquid Glass",
+                    "iPhone-style translucent bars and cards. Off = plain surfaces, no blur cost.",
+                    trailing = {
+                        GlassSwitch(checked = s.glassEnabled,
+                            onCheckedChange = { v ->
+                                state.updateSettings { it.copy(glassEnabled = v) } },
+                            description = "Liquid Glass")
+                    })
+                if (s.glassEnabled) {
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Glass intensity",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f))
+                            Text(String.format("%.1fx", s.glassIntensity),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        GlassSlider(
+                            value = s.glassIntensity,
+                            onValueChange = { v ->
+                                state.updateSettings {
+                                    it.copy(glassIntensity = clampGlassIntensity(v)) } },
+                            valueRange = GlassTokens.MinIntensity..GlassTokens.MaxIntensity,
+                        )
+                    }
+                }
             }
             item { SectionHeader("Browsing") }
             item {
@@ -1445,3 +1522,22 @@ fun FileAccessSetupDialog(state: AppState, freshInstall: Boolean) {
         },
     )
 }
+
+
+/** Liquid Glass filter-chip colours (kit ChipAlpha; selected =
+ *  accent at 0.88). Used by search / browser / cloud / video chips. */
+@Composable
+fun glassChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = glassSurfaceColor().copy(
+        alpha = glassTintAlpha(GlassTokens.ChipAlpha, LocalGlassConfig.current.enabled)),
+    labelColor = MaterialTheme.colorScheme.onSurface,
+    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+)
+
+@Composable
+fun glassChipBorder(selected: Boolean) = FilterChipDefaults.filterChipBorder(
+    enabled = true, selected = selected,
+    borderColor = glassBorderColor(),
+    selectedBorderColor = MaterialTheme.colorScheme.primary,
+)

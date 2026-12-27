@@ -102,7 +102,9 @@ fun AddCloudScreen(state: AppState) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CloudProvider.entries.forEach { p ->
                     FilterChip(selected = provider == p, onClick = { provider = p },
-                        label = { Text(p.label, maxLines = 1) })
+                        label = { Text(p.label, maxLines = 1) },
+                        colors = glassChipColors(),
+                        border = glassChipBorder(provider == p))
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -145,7 +147,8 @@ fun AddCloudScreen(state: AppState) {
             Spacer(Modifier.height(24.dp))
         }
         // Connect front, above keyboard/gesture bar.
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer,
+        Surface(color = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        GlassTokens.PanelAlpha, LocalGlassConfig.current.enabled)),
             tonalElevation = 3.dp) {
             Box(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)) {

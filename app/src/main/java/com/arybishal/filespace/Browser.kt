@@ -325,6 +325,9 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     }
 
     val selectedItems = items?.filter { it.id in selection } ?: emptyList()
+    // Liquid Glass: folder content recorded; selection/paste bars in
+    // Scaffold's bottomBar slot are siblings ABOVE that layer.
+    val browserBackdrop = rememberGlassBackdrop()
 
     Scaffold(
         topBar = {
@@ -348,7 +351,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                            GlassTokens.PanelAlpha, LocalGlassConfig.current.enabled))),
                 )
             } else {
                 TopAppBar(
@@ -388,6 +392,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         bottomBar = {
             AnimatedBottomBar(visible = selection.isNotEmpty()) {
                 BottomActionBar(
+                    backdrop = browserBackdrop,
                     leadingText = "${selection.size}",
                     actions = listOf(
                         BottomAction(FsIcons.Copy, "Copy") {
@@ -413,13 +418,14 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
             AnimatedBottomBar(
                 visible = selection.isEmpty() && state.clipboard.isNotEmpty()) {
                 // Paste bar: thumb-reach Paste/Cancel, count + mode.
-                Surface(color = MaterialTheme.colorScheme.surfaceContainer,
-                    tonalElevation = 3.dp, shadowElevation = 6.dp) {
+                Box(Modifier.fillMaxWidth().navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .glassSurface(browserBackdrop, RoundedCornerShape(28.dp),
+                        surfaceAlpha = GlassTokens.PanelAlpha)
+                    .clip(RoundedCornerShape(28.dp))) {
                     Column {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth().navigationBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        Row(Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("${state.clipboard.size} item(s) " +
@@ -453,27 +459,33 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         },
         floatingActionButton = {
             if (selection.isEmpty() && state.clipboard.isEmpty()) {
-                FloatingActionButton(onClick = { showNewSheet = true }) {
+                FloatingActionButton(onClick = { showNewSheet = true },
+                    containerColor = glassSurfaceColor().copy(
+                        alpha = glassTintAlpha(GlassTokens.PanelAlpha,
+                            LocalGlassConfig.current.enabled)),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(20.dp)) {
                     Icon(FsIcons.Plus, contentDescription = "New")
                 }
             }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)
-            .background(MaterialTheme.colorScheme.background)) {
+            .background(MaterialTheme.colorScheme.background)
+            .recordGlassContent(browserBackdrop)) {
             // Breadcrumbs
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 stack.forEachIndexed { i, (id, label) ->
                     val isCurrent = i == stack.lastIndex
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.clickable {
-                            if (!isCurrent) stack = stack.take(i + 1)
-                        },
+                    Box(
+                        Modifier.glassTint(RoundedCornerShape(50),
+                            if (isCurrent) GlassTokens.PanelAlpha else GlassTokens.ChipAlpha,
+                            shadow = 0.dp)
+                            .clickable {
+                                if (!isCurrent) stack = stack.take(i + 1)
+                            },
                     ) {
                         Text(label, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             style = MaterialTheme.typography.labelLarge,
@@ -508,7 +520,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     "APKs" to FileKind.APK, "Archives" to FileKind.ARCHIVE)
                 chips.forEach { (label, kind) ->
                     FilterChip(selected = typeFilter == kind,
-                        onClick = { typeFilter = kind }, label = { Text(label) })
+                        onClick = { typeFilter = kind }, label = { Text(label) },
+                        colors = glassChipColors(), border = glassChipBorder(typeFilter == kind))
                 }
             }
 
@@ -516,7 +529,9 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 Card(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                        containerColor = glassSurfaceColor().copy(
+                            alpha = glassTintAlpha(GlassTokens.CardAlpha,
+                                LocalGlassConfig.current.enabled)))) {
                     Column(Modifier.padding(16.dp)) {
                         Text("Restricted by Android", fontWeight = FontWeight.SemiBold)
                         Text("Other apps' folders inside Android/data and Android/obb " +
@@ -740,9 +755,11 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = newKind == "folder",
-                        onClick = { newKind = "folder" }, label = { Text("Folder") })
+                        onClick = { newKind = "folder" }, label = { Text("Folder") },
+                        colors = glassChipColors(), border = glassChipBorder(newKind == "folder"))
                     FilterChip(selected = newKind == "file",
-                        onClick = { newKind = "file" }, label = { Text("Text file") })
+                        onClick = { newKind = "file" }, label = { Text("Text file") },
+                        colors = glassChipColors(), border = glassChipBorder(newKind == "file"))
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
@@ -1221,8 +1238,11 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                 openWith(context, current)?.let { state.snackbar(it) } },
         )
     } else {
+    val previewBackdrop = rememberGlassBackdrop()
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        .recordGlassContent(previewBackdrop)
+        .padding(bottom = 92.dp)) {
         if (mediaPattern) {
             // Reference layout exactly: back top-left, centred
             // date with grey time under it, no filename crowding.
@@ -1310,9 +1330,13 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                 }
             }
         }
+    }
+    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
         if (mediaPattern) {
-            // Reference bottom exactly: Send / Edit / Delete / More.
-            BottomActionBar(plain = true, actions = listOf(
+            // Reference bottom exactly: Send / Edit / Delete / More,
+            // as a floating Liquid Glass pill sibling above the
+            // recorded preview layer (real blur over the photo edge).
+            BottomActionBar(backdrop = previewBackdrop, actions = listOf(
                 BottomAction(FsIcons.Send, "Send") {
                     runCatching { shareItemsPublic(context, listOf(current)) }
                         .onFailure { state.snackbar("Share failed: ${it.message}") }
@@ -1327,7 +1351,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             ))
         } else {
             // Audio/PDF/text/unknown: front actions on first open.
-            BottomActionBar(listOf(
+            BottomActionBar(backdrop = previewBackdrop, actions = listOf(
                 BottomAction(FsIcons.Info, "Info") { showProperties = true },
                 BottomAction(FsIcons.Share, "Share") {
                     runCatching { shareItemsPublic(context, listOf(current)) }
@@ -1350,8 +1374,9 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f))
             .clickable { showActions = false })
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            color = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                GlassTokens.DialogAlpha, LocalGlassConfig.current.enabled)),
             shadowElevation = 8.dp,
             modifier = Modifier.align(Alignment.BottomEnd)
                 .navigationBarsPadding()

@@ -2,6 +2,41 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-26 (v0.2.0, iPhone Liquid Glass complete)
+- User order: iPhone Liquid Glass System (kit
+  `design/LiquidGlassKit/`) implemented completely over the locked
+  reference layout. Kit tokens unchanged (Surface 0.42, Fallback
+  0.78, Card 0.66, Panel 0.72, Chip 0.58, Dialog 0.90, Highlight
+  0.35, border 0.55/0.22, blur 10dp, lens 20/28dp, button 4/12/24dp).
+- Dependency verdict: kit Backdrop 2.0.2 requires compileSdk 37.2 /
+  AGP 9.1+ / Kotlin 2.4 / Compose 1.13 — not in the local mirror and
+  far beyond this app's AGP 8.7.3 / Kotlin 2.0.21 / compileSdk 35.
+  Same system implemented natively in `Glass.kt` (GraphicsLayer
+  content recording + platform RenderEffect vibrancy/blur API 31+,
+  AGSL lens refraction API 33+) behind the kit element API, so
+  Backdrop can drop in later. No fake blur claimed anywhere.
+- Crash-safe topology (grep-audited): glass sibling ABOVE recorded
+  content, never inside. Real recorded blur: floating Recent/Browse
+  tab pill, folder selection/paste bars, photo/file preview bottom
+  pill (max 2/screen). Tint: category tiles, cards, grid cells,
+  chips, search field, header icon buttons, breadcrumbs, FAB,
+  settings icon boxes, video chrome (VideoView SurfaceView cannot
+  be recorded — stated), dialogs/sheets/menus/snackbar/update via
+  DialogAlpha colour-scheme containers.
+- Settings → Appearance: Liquid Glass on/off (true kill-switch,
+  near-opaque fallback) + intensity slider 0.4x-1.6x scaling
+  blur/lens, persisted. API <31 or any effect failure = tint.
+  Light #FAFAFA / dark+AMOLED #121212 glass, no cream; yellow
+  folders/icon Option 1 unchanged; compact/front-actions/scroll
+  restore/back policy preserved; tab content gets 112dp bottom
+  clearance under the floating pill.
+- Tests: GlassTest added (tokens, intensity clamp, blur/lens API
+  gates, blur scaling, tint kill-switch) — 123/123 JUnitCore
+  (117 + 6). Signed FileSpace-v0.2.0.apk (code 10, 1,605,239 B),
+  same cert as v0.1.8 verified, aapt2 badging/icon/manifest
+  verified, launch audit done. Phone launch + glass look/smoothness
+  UNVERIFIED (no device).
+
 ## 2026-12-25 (v0.1.8, Browse menu: FTP / Transfer files / Storage / Clean up)
 - Browse/Recent ⋮ menu now matches the user's reference exactly:
   FTP, Transfer files, Storage, Clean up, Settings (rounded card,

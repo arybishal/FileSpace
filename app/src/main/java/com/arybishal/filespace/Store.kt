@@ -21,6 +21,9 @@ data class AppSettings(
     // One-time file-access setup shown (granted or skipped): never re-nag.
     val accessSetupDone: Boolean = false,
     val skippedUpdateVersion: String = "",
+    // iPhone Liquid Glass (2026-12-26): on/off + intensity 0.4x-1.6x.
+    val glassEnabled: Boolean = true,
+    val glassIntensity: Float = 1f,
     val lastUpdateCheck: Long = 0,
 )
 
@@ -50,6 +53,8 @@ class Store(context: Context) {
         onboardingDone = prefs.getBoolean("onboarded", false),
         accessSetupDone = prefs.getBoolean("accessSetupDone", false),
         skippedUpdateVersion = prefs.getString("skippedUpdate", "") ?: "",
+        glassEnabled = prefs.getBoolean("glassEnabled", true),
+        glassIntensity = clampGlassIntensity(prefs.getFloat("glassIntensity", 1f)),
         lastUpdateCheck = prefs.getLong("lastCheck", 0),
     )
 
@@ -69,6 +74,8 @@ class Store(context: Context) {
             .putBoolean("onboarded", s.onboardingDone)
             .putBoolean("accessSetupDone", s.accessSetupDone)
             .putString("skippedUpdate", s.skippedUpdateVersion)
+            .putBoolean("glassEnabled", s.glassEnabled)
+            .putFloat("glassIntensity", clampGlassIntensity(s.glassIntensity))
             .putLong("lastCheck", s.lastUpdateCheck)
             .apply()
         settingsFlow.value = s

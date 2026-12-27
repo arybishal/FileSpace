@@ -9,13 +9,18 @@ Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` ver
   scroll restore on back, compact density, Settings/Cloud "Add cloud
   account" (WebDAV/Nextcloud/ownCloud real; OneDrive/Dropbox/Drive
   pending OAuth registration/review), icon Option 1 locked.
-- **Last verified build:** FileSpace-v0.1.8.apk (code 9, 1,608,503 B),
-  tests 117/117 JUnitCore (106 + 11 new FtpTest/AnalyzerTest; 2 FTP
-  loopback wire tests assumption-skip in this sandbox where direct
-  TCP is intercepted — they run on device/CI), same cert as v0.1.7,
-  aapt2 badging + icon verified, one new normal permission
-  ACCESS_NETWORK_STATE (FTP Wi-Fi detection; INTERNET already
-  present). Phone launch + live FTP UNVERIFIED.
+- **Last verified build:** FileSpace-v0.2.0.apk (code 10, 1,605,239 B),
+  tests 123/123 JUnitCore (117 + 6 GlassTest), same cert as v0.1.8,
+  aapt2 badging + icon/manifest verified, launch audit done.
+  Phone launch + glass look/smoothness + live FTP UNVERIFIED.
+  v0.2.0 = iPhone Liquid Glass complete (user order 2026-12-26):
+  kit tokens/topology/elements in native Glass.kt (Backdrop 2.0.2
+  needs compileSdk 37.2/AGP 9.1+/Kotlin 2.4 — unavailable here;
+  RenderEffect blur API 31+ + AGSL lens API 33+ instead, tint
+  fallback API<31/glass-off), real blur tab pill + selection/paste
+  + preview pill, tint cards/chips/search/dialogs/sheets/menus/
+  snackbar/video chrome, Settings glass on/off + intensity
+  0.4x-1.6x. Detail: DESIGN.md Liquid Glass supersession.
   v0.1.8 = user reference menu (FTP / Transfer files / Storage /
   Clean up / Settings + Cloud/Recycle Bin below divider): real FTP
   server (off default, password, plain-FTP warning, containment,

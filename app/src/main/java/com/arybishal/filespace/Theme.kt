@@ -9,7 +9,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -97,7 +101,9 @@ private val AppTypography = Typography(
 )
 
 @Composable
-fun FileSpaceTheme(mode: ThemeMode, amoled: Boolean, dynamicColor: Boolean, content: @Composable () -> Unit) {
+fun FileSpaceTheme(mode: ThemeMode, amoled: Boolean, dynamicColor: Boolean,
+                   glassEnabled: Boolean = true, glassIntensity: Float = 1f,
+                   content: @Composable () -> Unit) {
     val dark = when (mode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
@@ -114,5 +120,29 @@ fun FileSpaceTheme(mode: ThemeMode, amoled: Boolean, dynamicColor: Boolean, cont
         dark -> DarkColors
         else -> LightColors
     }
-    MaterialTheme(colorScheme = colors, typography = AppTypography, content = content)
+    // Liquid Glass: dialogs/sheets/menus are separate windows, so
+    // they inherit glass tint (kit DialogAlpha) through the colour
+    // scheme containers — never recorded blur there. Glass off
+    // restores opaque containers (readability kill-switch).
+    val glassBase = if (dark) Color(0xFF121212) else Color(0xFFFAFAFA)
+    val dialogAlpha = glassTintAlpha(GlassTokens.DialogAlpha, glassEnabled)
+    val scheme = colors.copy(
+        surface = glassBase.copy(alpha = dialogAlpha),
+        surfaceContainerLow = colors.surfaceContainerLow.copy(
+            alpha = glassTintAlpha(GlassTokens.PanelAlpha, glassEnabled)),
+        surfaceContainer = glassBase.copy(alpha = dialogAlpha),
+        surfaceContainerHigh = glassBase.copy(alpha = dialogAlpha),
+    )
+    val shapes = Shapes(
+        extraSmall = RoundedCornerShape(10.dp),
+        small = RoundedCornerShape(14.dp),
+        medium = RoundedCornerShape(20.dp),
+        large = RoundedCornerShape(26.dp),
+        extraLarge = RoundedCornerShape(28.dp),
+    )
+    CompositionLocalProvider(
+        LocalGlassConfig provides GlassConfig(glassEnabled, clampGlassIntensity(glassIntensity))) {
+        MaterialTheme(colorScheme = scheme, typography = AppTypography,
+            shapes = shapes, content = content)
+    }
 }

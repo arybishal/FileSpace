@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -557,12 +558,9 @@ fun VideoPreview(
         // Top: back left, rotate/orientation right (reference).
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(FsIcons.Back, contentDescription = "Back",
-                    modifier = Modifier.size(26.dp))
-            }
+            GlassIconButton(FsIcons.Back, "Back", onClick = onBack)
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = {
+            GlassIconButton(FsIcons.Rotate, "Rotate screen", onClick = {
                 val activity = context as? android.app.Activity
                 runCatching {
                     activity?.requestedOrientation =
@@ -573,10 +571,7 @@ fun VideoPreview(
                         else android.content.pm.ActivityInfo
                             .SCREEN_ORIENTATION_LANDSCAPE
                 }
-            }, modifier = Modifier.size(48.dp)) {
-                Icon(FsIcons.Rotate, contentDescription = "Rotate screen",
-                    modifier = Modifier.size(26.dp))
-            }
+            })
         }
         // Video fills the middle; tap toggles play/pause.
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)
@@ -693,6 +688,8 @@ fun VideoPreview(
         }
         // Bottom: volume left, large pause/play centre, More right.
         Row(Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .glassTint(RoundedCornerShape(28.dp), GlassTokens.PanelAlpha)
             .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -758,7 +755,9 @@ fun VideoPreview(
                             FilterChip(selected = speed == s, onClick = {
                                 speed = s; VideoSessionPrefs.speed = s
                                 playerRef?.let { applyPlayerSettings(it) }
-                            }, label = { Text("${s}x") })
+                            }, label = { Text("${s}x") },
+                                colors = glassChipColors(),
+                                border = glassChipBorder(speed == s))
                         }
                     }
                     Spacer(Modifier.height(8.dp))

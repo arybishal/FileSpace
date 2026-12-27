@@ -59,16 +59,13 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { state.openRoute(Route.Search) }, modifier = Modifier.size(48.dp)) {
-                Icon(FsIcons.Search, contentDescription = "Search", modifier = Modifier.size(23.dp))
-            }
-            IconButton(onClick = onTune, modifier = Modifier.size(48.dp)) {
-                Icon(FsIcons.Tune, contentDescription = "Sort and view options", modifier = Modifier.size(22.dp))
-            }
+            GlassIconButton(FsIcons.Search, "Search",
+                onClick = { state.openRoute(Route.Search) })
+            Spacer(Modifier.width(6.dp))
+            GlassIconButton(FsIcons.Tune, "Sort and view options", onClick = onTune)
+            Spacer(Modifier.width(6.dp))
             Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.More, contentDescription = "More", modifier = Modifier.size(22.dp))
-                }
+                GlassIconButton(FsIcons.More, "More", onClick = { menuOpen = true })
                 // Reference menu (user screenshot 2026-12-25): rounded
                 // card, plain compact rows, exact order FTP / Transfer
                 // files / Storage / Clean up / Settings, then Cloud and
@@ -77,7 +74,8 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                     shape = RoundedCornerShape(20.dp),
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        GlassTokens.DialogAlpha, LocalGlassConfig.current.enabled)),
                     modifier = Modifier.widthIn(min = 220.dp),
                 ) {
                     @Composable
@@ -125,8 +123,7 @@ fun CategoryCard(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
     Row(
         Modifier.fillMaxWidth().height(64.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .glassTint(RoundedCornerShape(18.dp), GlassTokens.CardAlpha)
             .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -504,7 +501,7 @@ fun RecentHomeScreen(state: AppState) {
         TrackScrollAnchor(state, "recent-home", recentLs,
             (recent ?: emptyList()).map { it.id },
             headerCount = if (mediaGranted) 2 else 3)
-        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 112.dp)) {
             item {
                 val main = volumes.firstOrNull()
                 Card(
@@ -512,7 +509,9 @@ fun RecentHomeScreen(state: AppState) {
                         .clickable { state.openRoute(Route.Storage) },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        containerColor = glassSurfaceColor().copy(
+                            alpha = glassTintAlpha(GlassTokens.CardAlpha,
+                                LocalGlassConfig.current.enabled))),
                 ) {
                     Column(Modifier.padding(18.dp)) {
                         if (main == null) {
@@ -544,7 +543,9 @@ fun RecentHomeScreen(state: AppState) {
                     Card(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                            containerColor = glassSurfaceColor().copy(
+                                alpha = glassTintAlpha(GlassTokens.CardAlpha,
+                                    LocalGlassConfig.current.enabled)))) {
                         Column(Modifier.padding(18.dp)) {
                             Text("See the newest files on this device",
                                 fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -735,7 +736,7 @@ fun BrowseScreen(state: AppState) {
         val browseLs = state.listState("browse")
         TrackScrollAnchor(state, "browse", browseLs,
             (rootItems ?: emptyList()).map { it.id }, headerCount = 3)
-        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 112.dp)) {
             item {
                 SectionHeader("Type", if (expanded) "Less" else "More") { expanded = !expanded }
             }
