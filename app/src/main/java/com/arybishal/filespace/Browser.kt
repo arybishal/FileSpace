@@ -56,7 +56,7 @@ fun shareItemsPublic(context: android.content.Context, items: List<FsItem>) {
     }
 }
 
-private fun openWith(context: android.content.Context, item: FsItem): String? {
+fun openWithPublic(context: android.content.Context, item: FsItem): String? {
     return try {
         val uri = FileEngine.itemUri(context, item)
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -874,7 +874,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 if (!item.isFolder) {
                     ActionRow(FsIcons.OpenWith, "Open with") {
                         actionItem = null
-                        openWith(context, item)?.let { state.snackbar(it) }
+                        openWithPublic(context, item)?.let { state.snackbar(it) }
                     }
                     ActionRow(FsIcons.Share, "Share") {
                         actionItem = null
@@ -1224,7 +1224,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             onDelete = { confirmDelete = true },
             onDetails = { showProperties = true },
             onOpenOther = {
-                openWith(context, current)?.let { state.snackbar(it) } },
+                openWithPublic(context, current)?.let { state.snackbar(it) } },
             onCopy = {
                 state.clipboard = listOf(current); state.clipboardMove = false
                 state.snackbar("Copied — open a folder and tap Paste") },
@@ -1354,7 +1354,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                 },
                 BottomAction(FsIcons.Edit, "Rename") { renameOpen = true },
                 BottomAction(FsIcons.OpenWith, "Open with") {
-                    openWith(context, current)?.let { state.snackbar(it) }
+                    openWithPublic(context, current)?.let { state.snackbar(it) }
                 },
                 BottomAction(FsIcons.Trash, "Delete", destructive = true) {
                     confirmDelete = true
@@ -1400,7 +1400,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                     }
                 }
                 MoreRow("Open in another app") {
-                    openWith(context, current)?.let { state.snackbar(it) }
+                    openWithPublic(context, current)?.let { state.snackbar(it) }
                 }
                 MoreRow("Details") { showProperties = true }
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 4.dp))

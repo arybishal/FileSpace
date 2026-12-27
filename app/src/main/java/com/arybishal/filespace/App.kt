@@ -181,6 +181,7 @@ class AppState(
     var goBack: () -> Unit = {}
     var switchTab: (Tab) -> Unit = {}
     var resumeTick by mutableStateOf(0)
+    var pendingInstallItem: FsItem? = null
     var cloudAccounts by mutableStateOf<List<CloudAccount>>(emptyList())
     fun refreshCloudAccounts() {
         scope.launch {
@@ -302,9 +303,32 @@ class AppState(
     }
     fun places(): List<Place> = placesCache
 
+    /** APK tap = direct package installer (user 2026-12-27), never
+     *  options/preview. Long-press/overflow still shows options. */
+    fun installApk(item: FsItem) {
+        if (!UpdateChecker.canInstall(context)) {
+            pendingInstallItem = item
+            snackbar("Allow FileSpace to install apps, then it opens the installer")
+            runCatching { context.startActivity(UpdateChecker.unknownSourcesIntent(context)) }
+                .onFailure { snackbar("Could not open install permission settings: ${it.message}") }
+            return
+        }
+        runCatching {
+            val uri = FileEngine.itemUri(context, item)
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.onFailure { snackbar("Could not open installer for ${item.name}: ${it.message}") }
+    }
+
     fun openItem(item: FsItem, siblings: List<FsItem>) {
         addRecent(item)
-        if (item.isFolder) {
+        if (!item.isFolder && (item.kind == FileKind.APK ||
+                item.name.endsWith(".apk", ignoreCase = true))) {
+            installApk(item)
+        } else if (item.isFolder) {
             val place = places().firstOrNull { it.id == item.placeId }
                 ?: Place(item.placeId, "Folder", PlaceKind.INTERNAL, item.id)
             openRoute(Route.Browser(place, item.id, item.name))
@@ -480,7 +504,16 @@ fun FileSpaceRoot() {
     LaunchedEffect(bookmarks) { state.bookmarks = bookmarks }
     LaunchedEffect(recents) { state.recents = recents }
     LaunchedEffect(safPlaces) { state.safPlaces = safPlaces; state.refreshPlaces() }
-    LaunchedEffect(state.resumeTick) { state.refreshPlaces() }
+    LaunchedEffect(state.resumeTick) {
+        state.refreshPlaces()
+        // Resume APK install after unknown-sources permission grant.
+        state.pendingInstallItem?.let { pending ->
+            if (UpdateChecker.canInstall(context)) {
+                state.pendingInstallItem = null
+                state.installApk(pending)
+            }
+        }
+    }
     LaunchedEffect(folderPrefs) { state.folderPrefs = folderPrefs }
     LaunchedEffect(recentSearches) { state.recentSearches = recentSearches }
 

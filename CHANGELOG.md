@@ -2,6 +2,22 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-27 (v0.3.2, Gallery file-manager parity)
+- Gallery Photos/Albums: long-press multi-select, range select
+  (long-press second item), select all, album long-press selects
+  whole album, front bottom bar Share/Favorite/Delete/More,
+  More = Open with/Copy/Move/Add to album/Compress ZIP/Rename/
+  Properties/Select all. Same shared dialogs as Browse/Recent:
+  consent-before-delete + Recycle Bin, shared rename, compress.
+  Favorite = shared bookmark with heart badge on grid.
+  Add to album copies to DCIM/<album> keep-both + media scan.
+  ItemActionSheet (Recent/Category/Gallery) gained Open with/Move/
+  Add to album/Favorite. Code 13, same signing cert.
+  Phone selection/actions UNVERIFIED.
+- APK tap anywhere (Browse/Recent/Gallery/Search/Downloads) opens
+  package installer directly (FileProvider VIEW, install-packages
+  permission flow with resume); long-press/overflow still options.
+
 ## 2026-12-27 (v0.3.1, Recent rename + ZIP + animations)
 - ZIP: tap .zip opens archive viewer (entries/sizes), Extract here /
   Extract to folder (new folder in Download or picker), Compress to

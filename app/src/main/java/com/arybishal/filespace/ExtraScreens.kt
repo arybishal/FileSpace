@@ -14,6 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -431,7 +434,43 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
     )
 }
 
-/** Long-press / overflow action sheet shared by Recent + Category lists. */
+
+/** Real Add-to-album: copy bytes into DCIM/<album> keep-both naming,
+ *  media-scan so Gallery/Albums sees it. Returns user message. */
+fun addItemsToAlbum(context: android.content.Context, items: List<FsItem>,
+                    albumLabel: String): String {
+    val album = safeAlbumName(albumLabel)
+    val dir = File(android.os.Environment.getExternalStoragePublicDirectory(
+        android.os.Environment.DIRECTORY_DCIM), album).apply { mkdirs() }
+    var ok = 0; val failed = mutableListOf<String>()
+    for (item in items) {
+        runCatching {
+            var dst = File(dir, item.name)
+            if (dst.exists()) {
+                val base = item.name.substringBeforeLast('.', item.name)
+                val ext = item.name.substringAfterLast('.', "")
+                var n = 1
+                do { dst = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext"); n++ }
+                while (dst.exists())
+            }
+            if (item.id.startsWith("content://")) {
+                FileEngine.openInput(context, item)?.use { input ->
+                    dst.outputStream().use { input.copyTo(it) } }
+                    ?: error("cannot open")
+            } else File(item.id).copyTo(dst)
+            android.media.MediaScannerConnection.scanFile(
+                context, arrayOf(dst.absolutePath), null, null)
+            ok++
+        }.onFailure { failed.add(item.name) }
+    }
+    return when {
+        failed.isEmpty() -> "Added $ok item(s) to album $album"
+        ok == 0 -> "Add to album failed for ${failed.size} item(s)"
+        else -> "Added $ok to album $album; ${failed.size} failed"
+    }
+}
+
+/** Long-press / overflow action sheet shared by Recent + Category + Gallery. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
@@ -446,8 +485,11 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
             Text(item.name, style = MaterialTheme.typography.titleMedium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            ActionRow(FsIcons.OpenWith, "Open") {
+            ActionRow(FsIcons.Play, "Open") {
                 onDismiss(); state.openItem(item, siblings)
+            }
+            ActionRow(FsIcons.OpenWith, "Open with") {
+                onDismiss(); openWithPublic(context, item)?.let { state.snackbar(it) }
             }
             ActionRow(FsIcons.Share, "Share") {
                 onDismiss()
@@ -459,8 +501,21 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
                 state.clipboard = listOf(item); state.clipboardMove = false
                 state.snackbar("Copied — open a folder in Browse and tap Paste")
             }
-            ActionRow(FsIcons.Bookmark,
-                if (state.isBookmarked(item)) "Remove bookmark" else "Bookmark") {
+            ActionRow(FsIcons.Move, "Move") {
+                onDismiss()
+                state.clipboard = listOf(item); state.clipboardMove = true
+                state.snackbar("Cut — open a folder in Browse and tap Paste")
+            }
+            ActionRow(FsIcons.Gallery, "Add to album") {
+                onDismiss()
+                state.scope.launch {
+                    val msg = withContext(Dispatchers.IO) {
+                        addItemsToAlbum(context, listOf(item), "FileSpace") }
+                    state.snackbar(msg); onChanged()
+                }
+            }
+            ActionRow(if (state.isBookmarked(item)) FsIcons.Heart else FsIcons.HeartBorder,
+                if (state.isBookmarked(item)) "Remove from favorites" else "Add to favorites") {
                 onDismiss(); state.toggleBookmark(item)
             }
             if (isZipItem(item)) ActionRow(FsIcons.ArchiveBox, "Extract") {
@@ -1258,34 +1313,101 @@ fun RecycleBinScreen(state: AppState) {
 // ---------- Gallery tab (user 2026-12-27) ----------
 
 /** Photos | Albums segmented glass pill (drag-slide + tap), grid
- *  newest first, album buckets with cover+count, tap opens album
- *  grid; viewer/editor shared with Browse (same PreviewScreen). */
+ *  newest first, album buckets with cover+count. Full file-manager
+ *  parity (v0.3.2): long-press multi-select (+range, select all),
+ *  front bottom bar Share/Favorite/Delete/More, More = Copy/Move/
+ *  Add to album/Compress/Rename/Properties/Open with — same shared
+ *  dialogs as Browse/Recent (consent delete, recycle bin, rename). */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(state: AppState) {
     val context = LocalContext.current
     var items by remember { mutableStateOf<List<FsItem>?>(null) }
     var album by remember { mutableStateOf<String?>(null) }
     var section by remember { mutableStateOf(0) } // 0 Photos, 1 Albums
+    var refreshTick by remember { mutableStateOf(0) }
+    var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var anchorId by remember { mutableStateOf<String?>(null) }
+    var showMore by remember { mutableStateOf(false) }
+    var deleteItems by remember { mutableStateOf<List<FsItem>?>(null) }
+    var renameItem by remember { mutableStateOf<FsItem?>(null) }
+    var propertiesItem by remember { mutableStateOf<FsItem?>(null) }
+    var compressItems by remember { mutableStateOf<List<FsItem>?>(null) }
+    var albumPickerFor by remember { mutableStateOf<List<FsItem>?>(null) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) {
         mediaGranted = hasMediaPermission(context)
     }
-    LaunchedEffect(state.resumeTick, mediaGranted) {
-        items = withContext(Dispatchers.IO) { FileEngine.galleryItems(context) }
+    // Hoisted grid states: exact scroll survives viewer return and
+    // refresh (items never nulled once loaded).
+    val photosGridState = rememberLazyGridState()
+    val albumsGridState = rememberLazyGridState()
+    LaunchedEffect(state.resumeTick, mediaGranted, refreshTick) {
+        val fresh = withContext(Dispatchers.IO) { FileEngine.galleryItems(context) }
+        items = fresh
+        // Drop selection ids that no longer exist (deleted/renamed).
+        val ids = fresh.map { it.id }.toSet()
+        if (selection.any { it !in ids }) selection = selection.intersect(ids)
     }
+    val list = items
+    val shown = when {
+        list == null -> emptyList()
+        album != null -> list.filter { (it.parentId ?: "Other") == album }
+        else -> list
+    }
+    val selectedItems = (list ?: emptyList()).filter { it.id in selection }
+    fun toggleSelect(item: FsItem) {
+        selection = if (item.id in selection) selection - item.id else selection + item.id
+        anchorId = item.id
+    }
+    fun longPress(item: FsItem) {
+        // First long-press starts selection; long-pressing another
+        // item while selecting range-selects anchor..item.
+        selection = if (selection.isEmpty() || anchorId == null) {
+            anchorId = item.id; selection + item.id
+        } else selection + rangeSelectionIds(shown.map { it.id }, anchorId, item.id)
+    }
+    BackHandler(enabled = selection.isNotEmpty() || album != null) {
+        when {
+            showMore -> showMore = false
+            selection.isNotEmpty() -> { selection = emptySet(); anchorId = null }
+            else -> album = null
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        ReferenceHeader(state, album ?: "Gallery") { state.openRoute(Route.Settings) }
-        if (album != null) {
+        if (selection.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { selection = emptySet(); anchorId = null },
+                    modifier = Modifier.size(44.dp)) {
+                    Icon(FsIcons.Close, contentDescription = "Clear selection")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("${selection.size} selected", fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(formatSize(selectedItems.sumOf { it.size ?: 0 }),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { selection = shown.map { it.id }.toSet() },
+                    modifier = Modifier.size(44.dp)) {
+                    Icon(FsIcons.SelectAll, contentDescription = "Select all")
+                }
+            }
+        } else {
+            ReferenceHeader(state, album ?: "Gallery") { state.openRoute(Route.Settings) }
+        }
+        if (album != null && selection.isEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { album = null }, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = { album = null }, modifier = Modifier.size(44.dp)) {
                     Icon(FsIcons.Back, contentDescription = "Back to albums")
                 }
                 Text(album!!, style = MaterialTheme.typography.titleMedium)
             }
-        } else {
-            // Drag-slide segmented pill.
+        } else if (album == null) {
             var pillW by remember { mutableStateOf(1) }
             var dragFrac by remember { mutableStateOf<Float?>(null) }
             val indicator by animateFloatAsState(
@@ -1309,12 +1431,10 @@ fun GalleryScreen(state: AppState) {
                             onDragCancel = { dragFrac = null })
                     }
                     .padding(horizontal = 4.dp, vertical = 4.dp)
-                    .onSizeChanged {
-                        pillW = it.width.coerceAtLeast(1) }) {
+                    .onSizeChanged { pillW = it.width.coerceAtLeast(1) }) {
                 Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f)
                         .height(36.dp)
-                        .offset { IntOffset(
-                            (indicator * pillW / 2).toInt(), 0) }
+                        .offset { IntOffset((indicator * pillW / 2).toInt(), 0) }
                         .clip(RoundedCornerShape(999.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                             RoundedCornerShape(999.dp)))
@@ -1334,7 +1454,6 @@ fun GalleryScreen(state: AppState) {
                 }
             }
         }
-        val list = items
         when {
             list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -1352,18 +1471,42 @@ fun GalleryScreen(state: AppState) {
                         .entries.sortedByDescending { it.value.size } }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
+                    state = albumsGridState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp, 6.dp, 12.dp, 132.dp),
+                    contentPadding = PaddingValues(12.dp, 6.dp, 12.dp, 150.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(
-                        albums, key = { it.key }) { (name, albumItems) ->
-                        Column(Modifier.animateItem().clickable { album = name }) {
+                    items(albums, key = { it.key }) { (name, albumItems) ->
+                        val albumSelected = albumItems.isNotEmpty() &&
+                            albumItems.all { it.id in selection }
+                        Column(Modifier.animateItem()
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selection.isNotEmpty()) {
+                                            selection = if (albumSelected)
+                                                selection - albumItems.map { it.id }.toSet()
+                                            else selection + albumItems.map { it.id }
+                                        } else album = name
+                                    },
+                                    onLongClick = {
+                                        // Long-press album selects all its items.
+                                        selection = selection + albumItems.map { it.id }
+                                        anchorId = albumItems.firstOrNull()?.id
+                                    })) {
                             BoxWithConstraints(Modifier.aspectRatio(1f)
                                     .clip(RoundedCornerShape(16.dp))) {
                                 FileTile(albumItems.first(),
                                     maxWidth.value.toInt().coerceAtLeast(48), true)
+                                if (albumSelected) {
+                                    Box(Modifier.align(Alignment.TopEnd).padding(8.dp)
+                                            .size(26.dp).clip(RoundedCornerShape(50))
+                                            .background(MaterialTheme.colorScheme.primary),
+                                        contentAlignment = Alignment.Center) {
+                                        Icon(FsIcons.Check, contentDescription = "Album selected",
+                                            tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                             Text(name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1375,23 +1518,43 @@ fun GalleryScreen(state: AppState) {
                 }
             }
             else -> {
-                val shown = if (album == null) list
-                            else list.filter { (it.parentId ?: "Other") == album }
-val gridState = rememberLazyGridState()
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
-                    state = gridState,
+                    state = photosGridState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(8.dp, 6.dp, 8.dp, 132.dp),
+                    contentPadding = PaddingValues(8.dp, 6.dp, 8.dp, 150.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(
-                        shown, key = { it.id }) { item ->
+                    items(shown, key = { it.id }) { item ->
+                        val selected = item.id in selection
                         BoxWithConstraints(Modifier.animateItem().aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable { state.openItem(item, shown) }) {
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selection.isNotEmpty()) toggleSelect(item)
+                                        else state.openItem(item, shown)
+                                    },
+                                    onLongClick = { longPress(item) })) {
                             FileTile(item, maxWidth.value.toInt().coerceAtLeast(48), true)
+                            if (selected) {
+                                Box(Modifier.matchParentSize()
+                                        .background(MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.28f)))
+                                Box(Modifier.align(Alignment.TopEnd).padding(6.dp)
+                                        .size(24.dp).clip(RoundedCornerShape(50))
+                                        .background(MaterialTheme.colorScheme.primary),
+                                    contentAlignment = Alignment.Center) {
+                                    Icon(FsIcons.Check, contentDescription = "Selected",
+                                        tint = Color.White, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            if (state.isBookmarked(item)) {
+                                Icon(FsIcons.Heart, contentDescription = "Favorite",
+                                    tint = Color(0xFFE8322A),
+                                    modifier = Modifier.align(Alignment.TopStart)
+                                        .padding(6.dp).size(18.dp))
+                            }
                             if (item.kind == FileKind.VIDEO) {
                                 Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)
                                         .clip(RoundedCornerShape(50))
@@ -1405,5 +1568,128 @@ val gridState = rememberLazyGridState()
                 }
             }
         }
+    }
+    // Front bottom action bar (one-handed, compact, animated).
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 76.dp)) {
+        AnimatedBottomBar(visible = selection.isNotEmpty()) {
+            val allFav = selectedItems.isNotEmpty() &&
+                selectedItems.all { state.isBookmarked(it) }
+            BottomActionBar(
+                leadingText = "${selection.size}",
+                actions = listOf(
+                    BottomAction(FsIcons.Share, "Share") {
+                        runCatching { shareItemsPublic(context, selectedItems) }
+                            .onFailure { state.snackbar("Share failed: ${it.message}") }
+                    },
+                    BottomAction(if (allFav) FsIcons.Heart else FsIcons.HeartBorder,
+                        "Favorite") {
+                        selectedItems.forEach {
+                            if (state.isBookmarked(it) == allFav) state.toggleBookmark(it) }
+                        state.snackbar(if (allFav) "Removed from favorites"
+                                       else "Added to favorites")
+                    },
+                    BottomAction(FsIcons.Trash, "Delete", destructive = true) {
+                        deleteItems = selectedItems
+                    },
+                    BottomAction(FsIcons.More, "More") { showMore = true },
+                ))
+        }
+    }
+    }
+
+    if (showMore && selectedItems.isNotEmpty()) {
+        val single = selectedItems.singleOrNull()
+        ModalBottomSheet(onDismissRequest = { showMore = false }) {
+            Column(Modifier.padding(bottom = 24.dp)) {
+                Text("${selectedItems.size} selected · " +
+                        formatSize(selectedItems.sumOf { it.size ?: 0 }),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                if (single != null) {
+                    ActionRow(FsIcons.OpenWith, "Open with") {
+                        showMore = false
+                        openWithPublic(context, single)?.let { state.snackbar(it) }
+                    }
+                }
+                ActionRow(FsIcons.Copy, "Copy") {
+                    showMore = false
+                    state.clipboard = selectedItems; state.clipboardMove = false
+                    val n = selectedItems.size; selection = emptySet()
+                    state.snackbar("Copied $n item(s) — open a folder in Browse and tap Paste")
+                }
+                ActionRow(FsIcons.Move, "Move") {
+                    showMore = false
+                    state.clipboard = selectedItems; state.clipboardMove = true
+                    val n = selectedItems.size; selection = emptySet()
+                    state.snackbar("Cut $n item(s) — open a folder in Browse and tap Paste")
+                }
+                ActionRow(FsIcons.Gallery, "Add to album") {
+                    showMore = false; albumPickerFor = selectedItems
+                }
+                ActionRow(FsIcons.Archive, "Compress to ZIP") {
+                    showMore = false; compressItems = selectedItems
+                }
+                if (single != null) {
+                    ActionRow(FsIcons.Edit, "Rename") {
+                        showMore = false; renameItem = single
+                    }
+                    ActionRow(FsIcons.Info, "Properties") {
+                        showMore = false; propertiesItem = single
+                    }
+                } else {
+                    ActionRow(FsIcons.Info, "Properties",
+                        reason = "Select one photo for full details") {
+                        state.snackbar("${selectedItems.size} items · " +
+                            formatSize(selectedItems.sumOf { it.size ?: 0 }) +
+                            " — select one for full details")
+                    }
+                }
+                ActionRow(FsIcons.SelectAll, "Select all") {
+                    showMore = false; selection = shown.map { it.id }.toSet()
+                }
+                ActionRow(FsIcons.Close, "Clear selection") {
+                    showMore = false; selection = emptySet(); anchorId = null
+                }
+            }
+        }
+    }
+    albumPickerFor?.let { toAdd ->
+        val albumNames = ((list ?: emptyList()).map { it.parentId ?: "Other" }
+            .distinct() + "FileSpace").distinct().sorted()
+        ModalBottomSheet(onDismissRequest = { albumPickerFor = null }) {
+            Column(Modifier.padding(bottom = 24.dp)) {
+                Text("Add to album", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                albumNames.forEach { name ->
+                    ActionRow(FsIcons.Gallery, name) {
+                        albumPickerFor = null
+                        state.scope.launch {
+                            val msg = withContext(Dispatchers.IO) {
+                                addItemsToAlbum(context, toAdd, name) }
+                            state.snackbar(msg); selection = emptySet(); refreshTick++
+                        }
+                    }
+                }
+            }
+        }
+    }
+    renameItem?.let { item ->
+        RenameItemDialog(state, item,
+            existingNames = shown.map { it.name }.toSet(),
+            onDismiss = { renameItem = null },
+            onRenamed = { renameItem = null; selection = emptySet(); refreshTick++ })
+    }
+    compressItems?.let { toCompress ->
+        CompressDialog(state, toCompress, destDir = null,
+            onDismiss = { compressItems = null },
+            onDone = { compressItems = null; selection = emptySet(); refreshTick++ })
+    }
+    deleteItems?.let { toDelete ->
+        DeleteItemsDialog(state, toDelete,
+            onDismiss = { deleteItems = null },
+            onDone = { deleteItems = null; selection = emptySet(); refreshTick++ })
+    }
+    propertiesItem?.let { item ->
+        PropertiesSheet(state, item) { propertiesItem = null }
     }
 }

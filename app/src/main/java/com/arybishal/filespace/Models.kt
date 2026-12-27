@@ -269,3 +269,18 @@ fun formatRelative(millis: Long?, now: Long = System.currentTimeMillis()): Strin
 fun formatRefDate(millis: Long?): String =
     if (millis == null || millis <= 0) "Unknown date"
     else SimpleDateFormat("MM/dd/yyyy", Locale.US).format(Date(millis))
+
+/** Range select: ids between anchor and target inclusive (either
+ *  direction); unknown anchor/target -> just target. Pure, tested. */
+fun rangeSelectionIds(ids: List<String>, anchorId: String?, targetId: String): Set<String> {
+    val a = ids.indexOf(anchorId); val b = ids.indexOf(targetId)
+    if (a < 0 || b < 0) return setOf(targetId)
+    return ids.subList(minOf(a, b), maxOf(a, b) + 1).toSet()
+}
+
+/** Album folder name from a bucket label: strip path separators and
+ *  traversal so a bucket can never escape DCIM. Pure, tested. */
+fun safeAlbumName(label: String): String =
+    label.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim().trim('.')
+        .ifBlank { "FileSpace" }
+
