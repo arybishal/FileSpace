@@ -36,6 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import android.media.MediaPlayer
 import android.widget.MediaController
@@ -46,32 +49,47 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** Folder media in folder order (photo+video) for gallery swipe. */
+fun mediaItems(siblings: List<FsItem>): List<FsItem> =
+    siblings.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO }
+
 @Composable
 fun ImagePreview(item: FsItem, siblings: List<FsItem>,
                  onCurrentChanged: (FsItem) -> Unit = {}) {
-    val images = remember(siblings) { siblings.filter { it.kind == FileKind.IMAGE } }
-    val start = images.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-    if (images.size <= 1) {
-        ZoomableImage(item)
+    // Gallery swipe (v0.2.1): photo+video pager in folder order.
+    val media = remember(siblings) { mediaItems(siblings) }
+    val start = media.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+    if (media.size <= 1) {
+        if (item.kind == FileKind.VIDEO) MediaPreview(item) else ZoomableImage(item)
         return
     }
-    val pager = rememberPagerState(initialPage = start) { images.size }
-    // Bottom actions always act on the page actually shown.
+    val pager = rememberPagerState(initialPage = start) { media.size }
+    var zoomed by remember { mutableStateOf(false) }
+    // Bottom actions/date always act on the page actually shown.
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage }.collect { page ->
-            images.getOrNull(page)?.let(onCurrentChanged)
+            zoomed = false
+            media.getOrNull(page)?.let(onCurrentChanged)
         }
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(),
+            // Zoomed photo pans; unzoomed swipes to next media.
+            userScrollEnabled = !zoomed,
             beyondViewportPageCount = 0) { page ->
-            ZoomableImage(images[page])
+            val pageItem = media[page]
+            if (pageItem.kind == FileKind.VIDEO) {
+                // VideoView stops on page leave (onRelease).
+                MediaPreview(pageItem)
+            } else {
+                ZoomableImage(pageItem) { scale -> zoomed = scale > 1f }
+            }
         }
     }
 }
 
 @Composable
-private fun ZoomableImage(item: FsItem) {
+private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val density = LocalDensity.current
@@ -112,6 +130,7 @@ private fun ZoomableImage(item: FsItem) {
     var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
     val state = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 6f)
+        onZoomChanged(scale)
         offset = if (scale > 1f) offset + pan else Offset.Zero
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
@@ -127,6 +146,7 @@ private fun ZoomableImage(item: FsItem) {
                     .pointerInput(item.id) {
                         detectTapGestures(onDoubleTap = {
                             if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
+                            onZoomChanged(scale)
                         })
                     },
                 contentScale = ContentScale.Fit,
@@ -231,7 +251,7 @@ fun MediaPreview(item: FsItem) {
     }
 }
 
-private fun formatClock(ms: Int): String {
+fun formatClock(ms: Int): String {
     val totalSec = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(totalSec / 60, totalSec % 60)
 }
@@ -460,6 +480,8 @@ fun VideoPreview(
     onDelete: () -> Unit,
     onDetails: () -> Unit,
     onOpenOther: () -> Unit,
+    onCopy: () -> Unit = {},
+    onMessage: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -471,6 +493,7 @@ fun VideoPreview(
     var speed by remember { mutableStateOf(VideoSessionPrefs.speed) }
     var muted by remember { mutableStateOf(VideoSessionPrefs.muted) }
     var showMore by remember { mutableStateOf(false) }
+    var showEditor by remember { mutableStateOf(false) }
     var speedExpanded by remember { mutableStateOf(false) }
     var playerRef by remember(item.id) {
         mutableStateOf<android.media.MediaPlayer?>(null) }
@@ -559,7 +582,17 @@ fun VideoPreview(
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             GlassIconButton(FsIcons.Back, "Back", onClick = onBack)
-            Spacer(Modifier.weight(1f))
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                val stamp = item.addedAt ?: item.modifiedAt
+                Text(stamp?.let {
+                    java.text.SimpleDateFormat("MMMM d, yyyy",
+                        java.util.Locale.getDefault()).format(java.util.Date(it))
+                } ?: item.name, fontSize = 14.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(formatClock(durationMs), fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             GlassIconButton(FsIcons.Rotate, "Rotate screen", onClick = {
                 val activity = context as? android.app.Activity
                 runCatching {
@@ -686,102 +719,158 @@ fun VideoPreview(
                     modifier = Modifier.padding(horizontal = 16.dp))
             }
         }
-        // Bottom: volume left, large pause/play centre, More right.
-        Row(Modifier.fillMaxWidth().navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .glassTint(RoundedCornerShape(28.dp), GlassTokens.PanelAlpha)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+        // Reference bottom: play left, volume right.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                IconButton(onClick = {
-                    muted = !muted; VideoSessionPrefs.muted = muted
-                    playerRef?.let { applyPlayerSettings(it) }
-                }, modifier = Modifier.size(56.dp)) {
-                    Icon(if (muted) FsIcons.VolumeOff else FsIcons.Volume,
-                        contentDescription = if (muted) "Unmute" else "Mute",
-                        modifier = Modifier.size(28.dp))
-                }
+            IconButton(onClick = {
+                val v = viewRef ?: return@IconButton
+                if (v.isPlaying) { v.pause(); playing = false }
+                else { v.start(); playing = true }
+            }, modifier = Modifier.size(44.dp)) {
+                Icon(if (playing) FsIcons.Pause else FsIcons.Play,
+                    contentDescription = if (playing) "Pause" else "Play",
+                    modifier = Modifier.size(24.dp))
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                IconButton(onClick = {
-                    val v = viewRef ?: return@IconButton
-                    if (v.isPlaying) { v.pause(); playing = false }
-                    else { v.start(); playing = true }
-                }, modifier = Modifier.size(64.dp)) {
-                    Icon(if (playing) FsIcons.Pause else FsIcons.Play,
-                        contentDescription = if (playing) "Pause" else "Play",
-                        modifier = Modifier.size(38.dp))
-                }
-            }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                IconButton(onClick = { showMore = true },
-                    modifier = Modifier.size(56.dp)) {
-                    Icon(FsIcons.MoreH, contentDescription = "More",
-                        modifier = Modifier.size(28.dp))
-                }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = {
+                muted = !muted; VideoSessionPrefs.muted = muted
+                playerRef?.let { applyPlayerSettings(it) }
+            }, modifier = Modifier.size(44.dp)) {
+                Icon(if (muted) FsIcons.VolumeOff else FsIcons.Volume,
+                    contentDescription = if (muted) "Unmute" else "Mute",
+                    modifier = Modifier.size(22.dp))
             }
         }
+        // Action bar: share, scissors, heart, trash, more (compact).
+        Row(Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .glassTint(RoundedCornerShape(24.dp), GlassTokens.PanelAlpha)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            @Composable fun act(icon: androidx.compose.ui.graphics.vector.ImageVector,
+                                label: String, tint: Color? = null,
+                                onClick: () -> Unit) {
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onClick).padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(icon, contentDescription = label,
+                        tint = tint ?: MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(21.dp))
+                    Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false)
+                }
+            }
+            act(FsIcons.Share, "Share") { onSend() }
+            act(FsIcons.Scissors, "Edit") { showEditor = true }
+            act(if (isFavorite) FsIcons.Heart else FsIcons.HeartBorder,
+                "Favorite",
+                tint = if (isFavorite) Color(0xFFE8322A) else null) {
+                onToggleFavorite() }
+            act(FsIcons.Trash, "Delete",
+                tint = MaterialTheme.colorScheme.error) { onDelete() }
+            act(FsIcons.MoreH, "More") { showMore = true }
+        }
+    }
+    if (showEditor) {
+        VideoEditor(item, durationMs, onClose = { showEditor = false },
+            onSaved = onMessage)
     }
 
     if (showMore) {
+        // Reference order: Add to album, Details, Cast, Loop,
+        // Playback speed, Convert to Live photo, Copy.
         ModalBottomSheet(onDismissRequest = { showMore = false }) {
-            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-                Text("Additional settings",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.align(Alignment.CenterHorizontally))
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 20.dp)) {
+                ActionRow(FsIcons.Gallery, "Add to album") {
+                    showMore = false
+                    // Real copy into DCIM/FileSpace album folder.
+                    Thread {
+                        val msg = runCatching {
+                            val album = File(android.os.Environment
+                                .getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DCIM),
+                                "FileSpace").apply { mkdirs() }
+                            val dst = File(album, item.name)
+                            if (item.id.startsWith("content://")) {
+                                FileEngine.openInput(context, item)?.use { input ->
+                                    dst.outputStream().use { input.copyTo(it) } }
+                                    ?: error("cannot open")
+                            } else File(item.id).copyTo(dst, overwrite = true)
+                            "Added to album DCIM/FileSpace"
+                        }.getOrElse { "Add to album failed: ${it.message}" }
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                            .post { onMessage(msg) }
+                    }.start()
+                }
+                ActionRow(FsIcons.Info, "Details") {
+                    showMore = false; onDetails() }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                ActionRow(FsIcons.Cast, "Cast",
+                    reason = "No Cast route in this build yet") {
+                    onMessage("Cast is not available in this build yet.") }
+                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("Loop one", style = MaterialTheme.typography.bodyLarge,
+                    Text("Loop one video", fontSize = 14.sp,
                         modifier = Modifier.weight(1f))
-                    Switch(checked = loop, onCheckedChange = { v ->
+                    GlassSwitch(checked = loop, onCheckedChange = { v ->
                         loop = v; VideoSessionPrefs.loop = v
                         playerRef?.let { applyPlayerSettings(it) }
-                    })
+                    }, description = "Loop one video")
                 }
-                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .clickable { speedExpanded = !speedExpanded },
+                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                        .clickable { speedExpanded = !speedExpanded }
+                        .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("Playback speed",
-                        style = MaterialTheme.typography.bodyLarge,
+                    Text("Playback speed", fontSize = 14.sp,
                         modifier = Modifier.weight(1f))
-                    Text("${speed}x", style = MaterialTheme.typography.bodyLarge,
+                    Text("${speed}x  >", fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (speedExpanded) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()) {
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp)) {
                         listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { s ->
                             FilterChip(selected = speed == s, onClick = {
                                 speed = s; VideoSessionPrefs.speed = s
                                 playerRef?.let { applyPlayerSettings(it) }
-                            }, label = { Text("${s}x") },
+                            }, label = { Text("${s}x", maxLines = 1, softWrap = false) },
                                 colors = glassChipColors(),
                                 border = glassChipBorder(speed == s))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
-                HorizontalDivider()
-                ActionRow(FsIcons.Send, "Send") { showMore = false; onSend() }
-                ActionRow(FsIcons.Star,
-                    if (isFavorite) "Remove from favorites"
-                    else "Add to favorites") {
-                    showMore = false; onToggleFavorite() }
-                ActionRow(FsIcons.OpenWith, "Open in another app") {
-                    showMore = false; onOpenOther() }
-                ActionRow(FsIcons.Info, "Details") {
-                    showMore = false; onDetails() }
-                ActionRow(FsIcons.Trash, "Delete", destructive = true) {
-                    showMore = false; onDelete() }
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = { showMore = false },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        contentColor = MaterialTheme.colorScheme.onSurface),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text("Close")
+                ActionRow(FsIcons.Image, "Convert to Live photo",
+                    reason = "Saves current frame as a photo") {
+                    showMore = false
+                    Thread {
+                        val msg = runCatching {
+                            val retriever = android.media.MediaMetadataRetriever()
+                            if (item.id.startsWith("content://"))
+                                retriever.setDataSource(context, Uri.parse(item.id))
+                            else retriever.setDataSource(item.id)
+                            val frame = retriever.getFrameAtTime(
+                                positionMs * 1000L,
+                                android.media.MediaMetadataRetriever.OPTION_CLOSEST)
+                                ?: error("no frame")
+                            retriever.release()
+                            val dir = File(android.os.Environment
+                                .getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DCIM),
+                                "FileSpace").apply { mkdirs() }
+                            val dst = File(dir,
+                                "${item.name.substringBeforeLast('.')}-frame.jpg")
+                            dst.outputStream().use {
+                                frame.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                            "Saved frame photo ${dst.name}"
+                        }.getOrElse { "Frame save failed: ${it.message}" }
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                            .post { onMessage(msg) }
+                    }.start()
                 }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                ActionRow(FsIcons.Copy, "Copy") {
+                    showMore = false; onCopy() }
             }
         }
     }

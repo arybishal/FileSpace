@@ -231,6 +231,43 @@ object FileEngine {
         return out
     }
 
+    private fun extSelection(exts: Set<String>): Pair<String, Array<String>> =
+        exts.joinToString(" OR ") { "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?" } to
+            exts.map { "%.$it" }.toTypedArray()
+
+    /** Gallery: photos+videos newest first, bucket (album) in parentId. */
+    fun galleryItems(context: Context, limit: Int = 600): List<FsItem> {
+        val out = mutableListOf<FsItem>()
+        for (uri in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                           MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+            try {
+                val proj = arrayOf(MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.MIME_TYPE,
+                    "bucket_display_name")
+                context.contentResolver.query(uri, proj, null, null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { c ->
+                    val idI = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val dateI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val mimeI = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                    val bucketI = c.getColumnIndex("bucket_display_name")
+                    while (c.moveToNext() && out.size < limit * 2) {
+                        out.add(FsItem(
+                            id = ContentUris.withAppendedId(uri, c.getLong(idI)).toString(),
+                            name = c.getString(nameI) ?: "(unnamed)", isFolder = false,
+                            size = c.getLong(sizeI), modifiedAt = c.getLong(dateI) * 1000,
+                            mimeType = c.getString(mimeI), placeId = "gallery",
+                            parentId = if (bucketI >= 0) c.getString(bucketI) else null,
+                            canWrite = false))
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+        return out.sortedByDescending { it.modifiedAt ?: 0 }.take(limit)
+    }
+
     fun categoryCount(context: Context, key: String): Int? {
         // Real count or null (omitted in UI) — never invented.
         return try {
@@ -238,9 +275,22 @@ object FileEngine {
                 "images" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                 "videos" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                 "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                // Docs/APKs/archives/large: real Files-collection
+                // count (v0.2.1 — Docs showed no count beside others).
+                "documents", "apks", "archives", "large", "downloads" ->
+                    if (Build.VERSION.SDK_INT >= 29)
+                        MediaStore.Files.getContentUri("external") else return null
                 else -> return null
             }
-            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count }
+            val (sel, args) = when (key) {
+                "documents" -> extSelection(setOf("pdf","doc","docx","odt","rtf","txt","md","xls","xlsx","ppt","pptx","csv"))
+                "apks" -> extSelection(setOf("apk","xapk","apks"))
+                "archives" -> extSelection(setOf("zip","rar","7z","tar","gz","bz2","xz"))
+                "large" -> "${MediaStore.MediaColumns.SIZE} >= ?" to arrayOf((100L*1024*1024).toString())
+                "downloads" -> "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" to arrayOf("Download%")
+                else -> null to null
+            }
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), sel, args, null)?.use { it.count }
         } catch (_: Exception) { null }
     }
 

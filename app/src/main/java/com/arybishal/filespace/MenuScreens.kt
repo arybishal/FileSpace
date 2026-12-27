@@ -256,7 +256,7 @@ fun FtpScreen(state: AppState) {
                 val address = "ftp://${ip ?: "?"}:${config.port}"
                 Card(shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                         GlassTokens.CardAlpha, LocalGlassConfig.current.enabled))),
                     modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
@@ -441,7 +441,7 @@ private fun FtpSettingsDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Switch(checked = readOnly, onCheckedChange = { readOnly = it })
+                    GlassSwitch(checked = readOnly, onCheckedChange = { readOnly = it })
                 }
                 Spacer(Modifier.height(10.dp))
                 Text("Shared folder", style = MaterialTheme.typography.bodyLarge)
@@ -546,7 +546,7 @@ fun TransfersScreen(state: AppState) {
                     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                         GlassTokens.CardAlpha, LocalGlassConfig.current.enabled)))) {
                         Column(Modifier.padding(16.dp)) {
                             Text(progress.title, style = MaterialTheme.typography.titleMedium)
@@ -719,7 +719,7 @@ fun StorageScreen(state: AppState) {
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                         GlassTokens.CardAlpha, LocalGlassConfig.current.enabled)))) {
                     Column(Modifier.padding(16.dp)) {
                         Text(v.label + if (v.removable) " · removable" else "",

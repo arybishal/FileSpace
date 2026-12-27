@@ -4,6 +4,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Article
@@ -118,6 +122,10 @@ object FsIcons {
     val Send: ImageVector = Icons.Rounded.IosShare
     val EditNote: ImageVector = Icons.Rounded.EditNote
     val Gallery: ImageVector = Icons.Rounded.PhotoLibrary
+    val Heart: ImageVector = Icons.Rounded.Favorite
+    val HeartBorder: ImageVector = Icons.Rounded.FavoriteBorder
+    val Scissors: ImageVector = Icons.Rounded.ContentCut
+    val Cast: ImageVector = Icons.Rounded.Cast
     val Rotate: ImageVector = Icons.Rounded.ScreenRotation
     val Volume: ImageVector = Icons.Rounded.VolumeUp
     val VolumeOff: ImageVector = Icons.Rounded.VolumeOff

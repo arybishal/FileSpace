@@ -14,6 +14,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -75,6 +85,7 @@ sealed class Route {
 // header menu and as pushed routes — no feature removed.
 enum class Tab(val label: String, val icon: ImageVector) {
     RECENT("Recent", FsIcons.Clock), BROWSE("Browse", FsIcons.Folder),
+    GALLERY("Gallery", FsIcons.Image),
 }
 
 class AppState(
@@ -405,7 +416,9 @@ fun NavMotion(contentKey: String, depth: Int, preview: Boolean = false,
         .background(MaterialTheme.colorScheme.background)
         .graphicsLayer {
             val p = progress.value
-            alpha = 0.35f + 0.65f * p
+            // No fade (v0.2.1 video): fading made both tabs' text
+            // ghost/overlap mid-transition. Slide/scale only.
+            alpha = 1f
             translationX = (1f - p) * direction * slidePx
             if (preview) {
                 val sc = 0.97f + 0.03f * p
@@ -649,6 +662,7 @@ fun FileSpaceRoot() {
                     null -> when (tab) {
                         Tab.RECENT -> RecentHomeScreen(state)
                         Tab.BROWSE -> BrowseScreen(state)
+                        Tab.GALLERY -> GalleryScreen(state)
                     }
                     is Route.Browser -> BrowserScreen(state, route.place, route.startId, route.startLabel)
                     is Route.Category -> CategoryScreen(state, route.category)
@@ -673,44 +687,91 @@ fun FileSpaceRoot() {
               }
               }
               if (current == null) {
-                  // Floating Liquid Glass tab pill (Recent / Browse,
-                  // reference labels + selected-black preserved).
-                  Row(
+                  // Floating Liquid Glass tab pill. iPhone-style
+                  // press-drag (v0.2.1): indicator follows finger
+                  // (spring), midpoint crossing highlights, release
+                  // commits; tap still works; drag consumed here.
+                  var pillWidthPx by remember { mutableStateOf(1) }
+                  var dragFrac by remember { mutableStateOf<Float?>(null) }
+                  val pillHaptics = LocalHapticFeedback.current
+                  val dragTarget = dragFrac?.let {
+                      Tab.entries[tabIndexForFraction(it, Tab.entries.size)] }
+                  val indicatorPos by animateFloatAsState(
+                      targetValue = dragFrac?.let {
+                          (it * Tab.entries.size - 0.5f)
+                              .coerceIn(0f, (Tab.entries.size - 1).toFloat())
+                      } ?: tab.ordinal.toFloat(),
+                      animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                      label = "tabIndicator")
+                  Box(
                       Modifier.align(Alignment.BottomCenter)
                           .navigationBarsPadding()
-                          .padding(horizontal = 56.dp, vertical = 10.dp)
+                          .padding(horizontal = 34.dp, vertical = 10.dp)
                           .fillMaxWidth()
-                          .heightIn(min = 62.dp)
+                          .heightIn(min = 56.dp)
                           .glassSurface(rootBackdrop, RoundedCornerShape(999.dp))
                           .clip(RoundedCornerShape(999.dp))
-                          .padding(horizontal = 6.dp, vertical = 5.dp),
-                      verticalAlignment = Alignment.CenterVertically,
+                          .pointerInput(Unit) {
+                              var lastDragTarget: Tab? = null
+                              detectHorizontalDragGestures(
+                                  onDragStart = { off ->
+                                      dragFrac = off.x / size.width.toFloat() },
+                                  onHorizontalDrag = { change, _ ->
+                                      change.consume()
+                                      val f = change.position.x / size.width.toFloat()
+                                      val target = Tab.entries[
+                                          tabIndexForFraction(f, Tab.entries.size)]
+                                      if (lastDragTarget != null && target != lastDragTarget) {
+                                          pillHaptics.performHapticFeedback(
+                                              HapticFeedbackType.TextHandleMove)
+                                      }
+                                      lastDragTarget = target
+                                      dragFrac = f
+                                  },
+                                  onDragEnd = {
+                                      dragFrac?.let { f ->
+                                          tab = Tab.entries[tabIndexForFraction(
+                                              f, Tab.entries.size)] }
+                                      dragFrac = null
+                                  },
+                                  onDragCancel = { dragFrac = null },
+                              )
+                          }
+                          .padding(horizontal = 6.dp, vertical = 5.dp)
+                          .onSizeChanged { pillWidthPx = it.width.coerceAtLeast(1) },
                   ) {
+                      // Selected indicator following the finger.
+                      Box(Modifier.align(Alignment.CenterStart)
+                          .fillMaxWidth(1f / Tab.entries.size)
+                          .height(46.dp)
+                          .offset { IntOffset(
+                              (indicatorPos * pillWidthPx / Tab.entries.size)
+                                  .roundToInt(), 0) }
+                          .clip(RoundedCornerShape(999.dp))
+                          .background(MaterialTheme.colorScheme.surface
+                              .copy(alpha = 0.92f), RoundedCornerShape(999.dp)))
+                      Row(verticalAlignment = Alignment.CenterVertically) {
                       Tab.entries.forEach { t ->
-                          val selected = tab == t
+                          val selected = (dragTarget ?: tab) == t
                           Column(
-                              Modifier.weight(1f).heightIn(min = 52.dp)
+                              Modifier.weight(1f).heightIn(min = 46.dp)
                                   .clip(RoundedCornerShape(999.dp))
-                                  .background(
-                                      if (selected) MaterialTheme.colorScheme.onSurface
-                                          .copy(alpha = 0.10f)
-                                      else Color.Transparent,
-                                      RoundedCornerShape(999.dp))
                                   .clickable { tab = t }
                                   .padding(vertical = 5.dp),
                               horizontalAlignment = Alignment.CenterHorizontally,
                               verticalArrangement = Arrangement.Center,
                           ) {
                               Icon(t.icon, contentDescription = t.label,
-                                  tint = if (selected) MaterialTheme.colorScheme.onSurface
-                                         else MaterialTheme.colorScheme.onSurfaceVariant,
-                                  modifier = Modifier.size(22.dp))
-                              Text(t.label, fontSize = 12.sp,
+                                  tint = MaterialTheme.colorScheme.onSurface
+                                      .copy(alpha = if (selected) 1f else 0.88f),
+                                  modifier = Modifier.size(20.dp))
+                              Text(t.label, fontSize = 11.sp,
                                   fontWeight = if (selected) FontWeight.SemiBold
                                                else FontWeight.Normal,
-                                  color = if (selected) MaterialTheme.colorScheme.onSurface
-                                          else MaterialTheme.colorScheme.onSurfaceVariant)
+                                  color = MaterialTheme.colorScheme.onSurface
+                                      .copy(alpha = if (selected) 1f else 0.88f))
                           }
+                      }
                       }
                   }
               }
@@ -1031,18 +1092,22 @@ fun SearchScreen(state: AppState) {
                 singleLine = true,
                 shape = RoundedCornerShape(50),
                 colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = glassSurfaceColor()
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         .copy(alpha = glassTintAlpha(GlassTokens.ChipAlpha,
                             LocalGlassConfig.current.enabled)),
-                    focusedContainerColor = glassSurfaceColor()
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         .copy(alpha = glassTintAlpha(GlassTokens.PanelAlpha,
                             LocalGlassConfig.current.enabled)),
-                    unfocusedBorderColor = glassBorderColor(),
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    focusedBorderColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
                 modifier = Modifier.weight(1f),
             )
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val chips = listOf<Pair<String, FileKind?>>(
                 "All" to null, "Images" to FileKind.IMAGE, "Videos" to FileKind.VIDEO,
@@ -1051,7 +1116,7 @@ fun SearchScreen(state: AppState) {
                 FilterChip(
                     selected = kindFilter == kind,
                     onClick = { kindFilter = kind; runSearch() },
-                    label = { Text(label) },
+                    label = { Text(label, maxLines = 1, softWrap = false) },
                     colors = glassChipColors(),
                     border = glassChipBorder(kindFilter == kind),
                 )
@@ -1074,7 +1139,7 @@ fun SearchScreen(state: AppState) {
                 } else {
                     EmptyState("Search this phone",
                         "Search by name or extension, for example \"report\" or \".pdf\". " +
-                        "Cloud search arrives with cloud accounts in Step 3.")
+                        "Cloud files: open Cloud and search inside the account.")
                 }
             }
             results!!.isEmpty() -> EmptyState("No results",
@@ -1142,17 +1207,17 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                     onClick = { showTheme = true })
                 SettingsRow(FsIcons.Contrast, "AMOLED black", "True-black surfaces in dark theme",
                     trailing = {
-                        Switch(checked = s.amoled,
+                        GlassSwitch(checked = s.amoled,
                             onCheckedChange = { v -> state.updateSettings { it.copy(amoled = v) } })
                     })
                 SettingsRow(FsIcons.Wallpaper, "Dynamic colour", "Use wallpaper colours (Android 12+)",
                     trailing = {
-                        Switch(checked = s.dynamicColor,
+                        GlassSwitch(checked = s.dynamicColor,
                             onCheckedChange = { v -> state.updateSettings { it.copy(dynamicColor = v) } })
                     })
                 SettingsRow(FsIcons.Compact, "Compact rows", "Denser file lists",
                     trailing = {
-                        Switch(checked = s.compactRows,
+                        GlassSwitch(checked = s.compactRows,
                             onCheckedChange = { v -> state.updateSettings { it.copy(compactRows = v) } })
                     })
                 SettingsRow(FsIcons.Wallpaper, "Liquid Glass",
@@ -1194,17 +1259,17 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                     onClick = { showSort = true })
                 SettingsRow(FsIcons.Folder, "Folders first",
                     trailing = {
-                        Switch(checked = s.foldersFirst,
+                        GlassSwitch(checked = s.foldersFirst,
                             onCheckedChange = { v -> state.updateSettings { it.copy(foldersFirst = v) } })
                     })
                 SettingsRow(FsIcons.Eye, "Show hidden files", "Files starting with a dot",
                     trailing = {
-                        Switch(checked = s.showHidden,
+                        GlassSwitch(checked = s.showHidden,
                             onCheckedChange = { v -> state.updateSettings { it.copy(showHidden = v) } })
                     })
                 SettingsRow(FsIcons.Image, "Thumbnails", "Image and video previews in lists",
                     trailing = {
-                        Switch(checked = s.thumbnails,
+                        GlassSwitch(checked = s.thumbnails,
                             onCheckedChange = { v -> state.updateSettings { it.copy(thumbnails = v) } })
                     })
             }
@@ -1528,7 +1593,7 @@ fun FileAccessSetupDialog(state: AppState, freshInstall: Boolean) {
  *  accent at 0.88). Used by search / browser / cloud / video chips. */
 @Composable
 fun glassChipColors() = FilterChipDefaults.filterChipColors(
-    containerColor = glassSurfaceColor().copy(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
         alpha = glassTintAlpha(GlassTokens.ChipAlpha, LocalGlassConfig.current.enabled)),
     labelColor = MaterialTheme.colorScheme.onSurface,
     selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),

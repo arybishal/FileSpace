@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -86,23 +87,23 @@ import kotlin.math.roundToInt
  * real-blur surfaces per screen.
  */
 object GlassTokens {
-    const val SurfaceAlpha = 0.42f
-    const val FallbackAlpha = 0.78f
-    const val CardAlpha = 0.66f
-    const val PanelAlpha = 0.72f
-    const val ChipAlpha = 0.58f
-    const val DialogAlpha = 0.90f
+    const val SurfaceAlpha = 0.62f // raised v0.2.1: readability over busy content
+    const val FallbackAlpha = 0.94f
+    const val CardAlpha = 0.96f // near-opaque single surface v0.2.1
+    const val PanelAlpha = 0.92f
+    const val ChipAlpha = 0.94f
+    const val DialogAlpha = 0.97f
     const val HighlightAlpha = 0.35f
     const val BorderAlphaLight = 0.55f
     const val BorderAlphaDark = 0.22f
     val BlurRadius = 10.dp
-    val LensHeight = 20.dp
-    val LensAmount = 28.dp
+    val LensHeight = 24.dp // kit v2 R1
+    val LensAmount = 36.dp
     val ButtonBlurRadius = 4.dp
-    val ButtonLensHeight = 12.dp
-    val ButtonLensAmount = 24.dp
-    val BarShadow = 12.dp
-    val CardShadow = 3.dp
+    val ButtonLensHeight = 16.dp
+    val ButtonLensAmount = 30.dp
+    val BarShadow = 0.dp // kit v2 R3
+    val CardShadow = 0.dp
     const val MinBlurApi = 31
     const val MinLensApi = 33
     const val MinIntensity = 0.4f
@@ -147,8 +148,10 @@ fun glassSurfaceColor(): Color {
 fun glassBorderColor(): Color {
     val bg = MaterialTheme.colorScheme.background
     val dark = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) < 0.5f
-    return Color.White.copy(
-        alpha = if (dark) GlassTokens.BorderAlphaDark else GlassTokens.BorderAlphaLight)
+    // Light: white border on white was invisible (v0.2.1 screenshot);
+    // depth from a faint dark hairline instead. Dark keeps kit white.
+    return if (dark) Color.White.copy(alpha = GlassTokens.BorderAlphaDark)
+           else Color.Black.copy(alpha = 0.10f)
 }
 
 /** Recorded content layer handle. Created per screen that has real
@@ -172,8 +175,13 @@ fun Modifier.recordGlassContent(backdrop: GlassBackdrop): Modifier =
         backdrop.contentPos = it.positionInRoot()
         backdrop.hasContentPos = true
     }.drawWithContent {
-        backdrop.layer.record { this@drawWithContent.drawContent() }
-        drawLayer(backdrop.layer)
+        // Guarded (Samachar v1.9.0 lesson): any recording fault
+        // falls back to plain content, never a launch crash.
+        val ok = runCatching {
+            backdrop.layer.record { this@drawWithContent.drawContent() }
+            drawLayer(backdrop.layer)
+        }.isSuccess
+        if (!ok) drawContent()
     }
 
 private const val LENS_SHADER = """
@@ -189,7 +197,10 @@ half4 main(float2 coord) {
     float2 center = size * 0.5;
     float2 dir = coord - center;
     float len = max(length(dir), 0.001);
-    float2 sampleCoord = coord - (dir / len) * bend * 0.35;
+    // Strong concave/convex rim bend (v0.2.1 user point): content
+    // behind magnifies/bends at edges+corners, water-like. Was
+    // 0.35x = invisible on white; 0.9x with squared falloff.
+    float2 sampleCoord = coord - (dir / len) * bend * 0.9;
     return content.eval(sampleCoord);
 }
 """
@@ -229,7 +240,9 @@ fun Modifier.glassSurface(
     val intensity = clampGlassIntensity(config.intensity)
     val density = LocalDensity.current.density
 
-    var m = this.shadow(shadow, shape, clip = false)
+    // NO shadow under translucent glass (v0.2.1): it showed as a
+    // grey frame + white inner band on cards/circles/bars.
+    var m: Modifier = this
     if (backdrop != null) {
         m = m.onGloballyPositioned {
             surfacePos = it.positionInRoot(); hasSurfacePos = true
@@ -287,12 +300,11 @@ fun Modifier.glassSurface(
                     alpha = glassTintAlpha(GlassTokens.FallbackAlpha, config.enabled)))
             }
         }
-        // Top edge highlight (kit HighlightAlpha).
-        clipPath(path) {
-            drawRect(
-                Color.White.copy(alpha = GlassTokens.HighlightAlpha * 0.35f),
-                size = androidx.compose.ui.geometry.Size(size.width, 1.5f * density))
-        }
+        // Specular rim (v0.2.1): bright edge stroke so the lens
+        // rim reads over folder rows/text, not only on white.
+        drawPath(path, Color.White.copy(alpha = 0.45f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = 1.5f * density))
     }
     return m.border(1.dp, border, shape)
 }
@@ -314,8 +326,9 @@ fun Modifier.glassTint(
     // colours adapt to the app theme); dark keeps kit #121212.
     val bg = MaterialTheme.colorScheme.background
     val dark = (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) < 0.5f
-    val tintBase = if (dark) surface else MaterialTheme.colorScheme.surfaceContainerLow
-    return this.shadow(shadow, shape, clip = false)
+    val tintBase = MaterialTheme.colorScheme.surfaceContainerLow
+    // No shadow: depth via border + alpha only (v0.2.1 defect fix).
+    return this
         .clip(shape)
         .background(tintBase.copy(alpha = glassTintAlpha(alpha, config.enabled)), shape)
         .border(1.dp, border, shape)
@@ -380,20 +393,60 @@ fun GlassIconButton(
     }
 }
 
-/** iOS-style switch (kit LumaSwitch, 0.82 scale). */
+/** iPhone glass toggle (v0.2.1): translucent track, glass thumb
+ *  with lens rim highlight, spring slide, tap + drag thumb.
+ *  Single surface, readable light/dark. */
 @Composable
-fun GlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, description: String) {
-    Switch(
-        checked = checked, onCheckedChange = onCheckedChange,
-        modifier = Modifier.semantics { contentDescription = description },
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = Color(0xFF30C453),
-            uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-            uncheckedBorderColor = Color.Transparent,
-        ),
-    )
+fun GlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit,
+                description: String = "") {
+    val config = LocalGlassConfig.current
+    val offset by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.75f, stiffness = 600f), label = "glassSwitch")
+    var dragX by remember { mutableStateOf<Float?>(null) }
+    Box(
+        Modifier.size(width = 51.dp, height = 48.dp)
+            .semantics {
+                contentDescription = description
+                role = Role.Switch
+            }
+            .pointerInput(checked) {
+                detectTapGestures { onCheckedChange(!checked) }
+            }
+            .pointerInput(checked) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragX = it.x },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume(); dragX = change.position.x },
+                    onDragEnd = {
+                        val x = dragX ?: 0f
+                        onCheckedChange(x > size.width / 2f); dragX = null },
+                    onDragCancel = { dragX = null },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Translucent glass track.
+        Box(Modifier.size(width = 51.dp, height = 31.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (checked) Color(0xFF30C453).copy(
+                    alpha = if (config.enabled) 0.62f else 1f) // kit v2 R13
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                    alpha = if (config.enabled) 0.34f else 0.45f),
+                RoundedCornerShape(999.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.45f),
+                RoundedCornerShape(999.dp)))
+        // Glass thumb with lens rim.
+        Box(Modifier.offset(x = 2.dp + offset)
+            .size(27.dp)
+            .shadow(2.dp, CircleShape)
+            .clip(CircleShape)
+            .background(Color.White.copy(
+                alpha = if (config.enabled) 0.94f else 1f), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape))
+    }
 }
 
 /** iOS-style slider (kit LumaSlider): continuous track, visible
@@ -461,3 +514,9 @@ fun GlassSlider(
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
     }
 }
+
+/** Tab-pill drag: fraction across pill -> tab index (midpoint
+ *  crossing switches highlight; release commits). Pure/tested. */
+fun tabIndexForFraction(fraction: Float, count: Int): Int =
+    if (count <= 1) 0 else (fraction.coerceIn(0f, 0.999f) * count).toInt()
+        .coerceIn(0, count - 1)

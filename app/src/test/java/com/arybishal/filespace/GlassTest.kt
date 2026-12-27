@@ -8,18 +8,24 @@ import org.junit.Test
 /** Liquid Glass config/token logic (v0.2.0). */
 class GlassTest {
     @Test fun kitTokensUnchanged() {
-        assertEquals(0.42f, GlassTokens.SurfaceAlpha, 0f)
-        assertEquals(0.78f, GlassTokens.FallbackAlpha, 0f)
-        assertEquals(0.66f, GlassTokens.CardAlpha, 0f)
-        assertEquals(0.72f, GlassTokens.PanelAlpha, 0f)
-        assertEquals(0.58f, GlassTokens.ChipAlpha, 0f)
-        assertEquals(0.90f, GlassTokens.DialogAlpha, 0f)
+        assertEquals(0.62f, GlassTokens.SurfaceAlpha, 0f)
+        assertEquals(0.94f, GlassTokens.FallbackAlpha, 0f)
+        assertEquals(0.96f, GlassTokens.CardAlpha, 0f)
+        assertEquals(0.92f, GlassTokens.PanelAlpha, 0f)
+        assertEquals(0.94f, GlassTokens.ChipAlpha, 0f)
+        assertEquals(0.97f, GlassTokens.DialogAlpha, 0f)
+        // v0.2.1: sheets/dialogs/cards/chips near-opaque, never see-through text.
+        assertTrue(GlassTokens.DialogAlpha >= 0.95f)
+        assertTrue(GlassTokens.CardAlpha >= 0.95f)
+        assertTrue(GlassTokens.PanelAlpha >= 0.90f)
+        assertTrue(GlassTokens.ChipAlpha >= 0.90f)
+        assertTrue(GlassTokens.FallbackAlpha >= 0.90f)
         assertEquals(0.35f, GlassTokens.HighlightAlpha, 0f)
         assertEquals(0.55f, GlassTokens.BorderAlphaLight, 0f)
         assertEquals(0.22f, GlassTokens.BorderAlphaDark, 0f)
         assertEquals(10f, GlassTokens.BlurRadius.value, 0f)
-        assertEquals(20f, GlassTokens.LensHeight.value, 0f)
-        assertEquals(28f, GlassTokens.LensAmount.value, 0f)
+        assertEquals(24f, GlassTokens.LensHeight.value, 0f)
+        assertEquals(36f, GlassTokens.LensAmount.value, 0f)
         assertEquals(31, GlassTokens.MinBlurApi)
         assertEquals(33, GlassTokens.MinLensApi)
     }
@@ -51,5 +57,19 @@ class GlassTest {
         assertEquals(GlassTokens.CardAlpha, glassTintAlpha(GlassTokens.CardAlpha, true), 0f)
         assertEquals(0.97f, glassTintAlpha(GlassTokens.CardAlpha, false), 0f)
         assertEquals(0.97f, glassTintAlpha(GlassTokens.DialogAlpha, false), 0f)
+    }
+    @Test fun tabDragMidpoint() {
+        assertEquals(0, tabIndexForFraction(0.1f, 2))
+        assertEquals(0, tabIndexForFraction(0.49f, 2))
+        assertEquals(1, tabIndexForFraction(0.5f, 2))
+        assertEquals(1, tabIndexForFraction(1f, 2))
+        assertEquals(0, tabIndexForFraction(-1f, 2))
+    }
+    @Test fun mediaPagerOrder() {
+        val items = listOf(
+            FsItem("a.jpg", "a.jpg", false), FsItem("b.txt", "b.txt", false),
+            FsItem("c.mp4", "c.mp4", false), FsItem("d.png", "d.png", false))
+        assertEquals(listOf("a.jpg", "c.mp4", "d.png"),
+            mediaItems(items).map { it.name })
     }
 }

@@ -120,19 +120,12 @@ fun FileSpaceTheme(mode: ThemeMode, amoled: Boolean, dynamicColor: Boolean,
         dark -> DarkColors
         else -> LightColors
     }
-    // Liquid Glass: dialogs/sheets/menus are separate windows, so
-    // they inherit glass tint (kit DialogAlpha) through the colour
-    // scheme containers — never recorded blur there. Glass off
-    // restores opaque containers (readability kill-switch).
-    val glassBase = if (dark) Color(0xFF121212) else Color(0xFFFAFAFA)
-    val dialogAlpha = glassTintAlpha(GlassTokens.DialogAlpha, glassEnabled)
-    val scheme = colors.copy(
-        surface = glassBase.copy(alpha = dialogAlpha),
-        surfaceContainerLow = colors.surfaceContainerLow.copy(
-            alpha = glassTintAlpha(GlassTokens.PanelAlpha, glassEnabled)),
-        surfaceContainer = glassBase.copy(alpha = dialogAlpha),
-        surfaceContainerHigh = glassBase.copy(alpha = dialogAlpha),
-    )
+    // v0.2.1: scheme containers stay OPAQUE. v0.2.0 made them
+    // translucent, so every sheet/dialog/card poisoned by the
+    // scheme showed content through its text (sort sheet defect).
+    // Glass is explicit modifiers/bars only; sheets/dialogs/menus
+    // get near-opaque DialogAlpha where they set a container.
+    val scheme = colors
     val shapes = Shapes(
         extraSmall = RoundedCornerShape(10.dp),
         small = RoundedCornerShape(14.dp),

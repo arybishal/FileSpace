@@ -17,6 +17,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -121,13 +122,14 @@ fun FileTile(item: FsItem, sizeDp: Int = 40, showThumb: Boolean = true) {
     }
     Box(
         Modifier.size(sizeDp.dp).clip(shape)
-            .background(Brush.linearGradient(listOf(kindColor(item.kind), kindColor(item.kind)))),
+            .background(Brush.linearGradient(listOf(kindColor(item.kind), kindColor(item.kind))))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
         if (bmp != null) {
             Image(bmp.asImageBitmap(), contentDescription = null,
-                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                modifier = Modifier.fillMaxSize().clip(shape), contentScale = ContentScale.Crop, alignment = Alignment.Center)
         } else {
             Icon(FsIcons.forKind(item.kind), contentDescription = null,
                 tint = Color.White, modifier = Modifier.size((sizeDp * 0.58).dp))
@@ -191,10 +193,9 @@ fun FileListRow(
                     overflow = TextOverflow.Ellipsis)
             }
         }
-        if (!item.canWrite && !item.isFolder) {
-            Icon(FsIcons.Lock, contentDescription = "Read only",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-        }
+        // No lock icon in rows (v0.2.1): MediaStore recents are all
+        // canWrite=false, so it appeared on every row and read as
+        // "locked file". Read-only state lives in Details/Preview.
         IconButton(onClick = onOverflow, modifier = Modifier.size(48.dp)) {
             Icon(FsIcons.ChevronR, contentDescription = "More actions for ${item.name}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
@@ -421,7 +422,7 @@ fun BottomActionBar(actions: List<BottomAction>, leadingText: String? = null,
             actions.forEach { action ->
                 val tint = when {
                     !action.enabled ->
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                     action.destructive -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurface
                 }

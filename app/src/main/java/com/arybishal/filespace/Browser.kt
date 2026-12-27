@@ -351,8 +351,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
-                            GlassTokens.PanelAlpha, LocalGlassConfig.current.enabled))),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(GlassTokens.PanelAlpha, LocalGlassConfig.current.enabled))),
                 )
             } else {
                 TopAppBar(
@@ -460,10 +459,11 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         floatingActionButton = {
             if (selection.isEmpty() && state.clipboard.isEmpty()) {
                 FloatingActionButton(onClick = { showNewSheet = true },
-                    containerColor = glassSurfaceColor().copy(
-                        alpha = glassTintAlpha(GlassTokens.PanelAlpha,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(GlassTokens.PanelAlpha,
                             LocalGlassConfig.current.enabled)),
                     contentColor = MaterialTheme.colorScheme.onSurface,
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 0.dp, pressedElevation = 0.dp),
                     shape = RoundedCornerShape(20.dp)) {
                     Icon(FsIcons.Plus, contentDescription = "New")
                 }
@@ -520,7 +520,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     "APKs" to FileKind.APK, "Archives" to FileKind.ARCHIVE)
                 chips.forEach { (label, kind) ->
                     FilterChip(selected = typeFilter == kind,
-                        onClick = { typeFilter = kind }, label = { Text(label) },
+                        onClick = { typeFilter = kind }, label = { Text(label, maxLines = 1, softWrap = false) },
                         colors = glassChipColors(), border = glassChipBorder(typeFilter == kind))
                 }
             }
@@ -529,7 +529,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 Card(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = glassSurfaceColor().copy(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
                             alpha = glassTintAlpha(GlassTokens.CardAlpha,
                                 LocalGlassConfig.current.enabled)))) {
                     Column(Modifier.padding(16.dp)) {
@@ -755,10 +755,10 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = newKind == "folder",
-                        onClick = { newKind = "folder" }, label = { Text("Folder") },
+                        onClick = { newKind = "folder" }, label = { Text("Folder", maxLines = 1, softWrap = false) },
                         colors = glassChipColors(), border = glassChipBorder(newKind == "folder"))
                     FilterChip(selected = newKind == "file",
-                        onClick = { newKind = "file" }, label = { Text("Text file") },
+                        onClick = { newKind = "file" }, label = { Text("Text file", maxLines = 1, softWrap = false) },
                         colors = glassChipColors(), border = glassChipBorder(newKind == "file"))
                 }
                 Spacer(Modifier.height(12.dp))
@@ -813,7 +813,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     ViewMode.entries.forEach { vm ->
                         FilterChip(selected = prefs.viewMode == vm,
                             onClick = { state.savePrefs(currentId, prefs.copy(viewMode = vm)) },
-                            label = { Text(vm.name.lowercase().replaceFirstChar { it.uppercase() }) })
+                            label = { Text(vm.name.lowercase().replaceFirstChar { it.uppercase() }, maxLines = 1, softWrap = false) })
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -830,12 +830,12 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Ascending", modifier = Modifier.weight(1f))
-                    Switch(checked = prefs.ascending,
+                    GlassSwitch(checked = prefs.ascending,
                         onCheckedChange = { state.savePrefs(currentId, prefs.copy(ascending = it)) })
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Folders first", modifier = Modifier.weight(1f))
-                    Switch(checked = prefs.foldersFirst,
+                    GlassSwitch(checked = prefs.foldersFirst,
                         onCheckedChange = { state.savePrefs(currentId, prefs.copy(foldersFirst = it)) })
                 }
             }
@@ -1217,12 +1217,14 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     var showProperties by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
+    var showEditor by remember { mutableStateOf(false) }
     // The item actually shown (image pager page / after rename);
     // every bottom action acts on this one.
     var current by remember(item.id) { mutableStateOf(item) }
     var localSiblings by remember(item.id) { mutableStateOf(siblings) }
-    val mediaPattern = current.kind == FileKind.IMAGE
-    if (current.kind == FileKind.VIDEO) {
+    val mediaPattern = current.kind == FileKind.IMAGE ||
+        (current.kind == FileKind.VIDEO && mediaItems(localSiblings).size > 1)
+    if (current.kind == FileKind.VIDEO && mediaItems(localSiblings).size <= 1) {
         VideoPreview(
             item = current,
             onBack = state.goBack,
@@ -1236,6 +1238,10 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             onDetails = { showProperties = true },
             onOpenOther = {
                 openWith(context, current)?.let { state.snackbar(it) } },
+            onCopy = {
+                state.clipboard = listOf(current); state.clipboardMove = false
+                state.snackbar("Copied — open a folder and tap Paste") },
+            onMessage = { state.snackbar(it); state.resumeTick++ },
         )
     } else {
     val previewBackdrop = rememberGlassBackdrop()
@@ -1285,7 +1291,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (current.kind) {
-                FileKind.IMAGE -> ImagePreview(current, localSiblings) { shown ->
+                FileKind.IMAGE, FileKind.VIDEO -> ImagePreview(current, localSiblings) { shown ->
                     if (shown.id != current.id) current = shown
                 }
                 FileKind.AUDIO -> MediaPreview(current)
@@ -1342,7 +1348,9 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                         .onFailure { state.snackbar("Share failed: ${it.message}") }
                 },
                 BottomAction(FsIcons.EditNote, "Edit") {
-                    editWith(context, current)?.let { state.snackbar(it) }
+                    // In-app editor for photos (v0.2.1); external for video.
+                    if (current.kind == FileKind.IMAGE) showEditor = true
+                    else editWith(context, current)?.let { state.snackbar(it) }
                 },
                 BottomAction(FsIcons.Trash, "Delete", destructive = true) {
                     confirmDelete = true
@@ -1375,9 +1383,9 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             .clickable { showActions = false })
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = glassSurfaceColor().copy(alpha = glassTintAlpha(
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                 GlassTokens.DialogAlpha, LocalGlassConfig.current.enabled)),
-            shadowElevation = 8.dp,
+            shadowElevation = 0.dp, // single surface, no grey frame
             modifier = Modifier.align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 12.dp, bottom = 84.dp)
@@ -1442,6 +1450,10 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                 }
             }
         }
+    }
+    if (showEditor) {
+        PhotoEditor(current, onClose = { showEditor = false },
+            onSaved = { msg -> state.snackbar(msg); state.resumeTick++ })
     }
     if (renameOpen) {
         var newName by remember(current.id) { mutableStateOf(current.name) }

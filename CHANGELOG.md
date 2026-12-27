@@ -2,6 +2,23 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-27 (v0.3.0, one big update: glass fixes + Gallery + editors)
+- All v0.2.0 phone defects fixed (kit v2 R1-R14): single surface
+  (shadow 0), near-opaque sheets/dialogs/menus, contrast, drag-slide
+  pill, lens bend + specular rim, glass toggles, chip single-line,
+  no ghost transition, lock icon removed, Docs real count.
+- Gallery tab (Recent|Browse|Gallery small pill), Photos|Albums
+  drag segmented, album buckets cover+count, shared swipe viewer
+  (photo+video, zoom-aware) + shared photo editor (crop/rotate/flip/
+  straighten/adjust/filters/text/auto-enhance/undo/save-copy;
+  AI background/erase/upscale labelled one-time model download,
+  not in this build).
+- Video reference layout + menu order; scissors editor trim+mute
+  real muxer export; music/captions/aspect/adjust/filters and Cast
+  honest unavailable; Live photo saves frame photo, labelled.
+- Code 11, same signing cert as v0.2.0, launch audit done.
+  Phone launch/look UNVERIFIED.
+
 ## 2026-12-26 (v0.2.0, iPhone Liquid Glass complete)
 - User order: iPhone Liquid Glass System (kit
   `design/LiquidGlassKit/`) implemented completely over the locked

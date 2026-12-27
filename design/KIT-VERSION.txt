@@ -1,0 +1,2 @@
+LiquidGlassKit v2.0.0 (2026-12-27) — canonical ~/workspace/design/LiquidGlassKit-v2/
+LiquidGlassKit.zip here now contains v2 (folder LiquidGlassKit-v2/). Rules R1-R14 in LIQUID-GLASS.md.

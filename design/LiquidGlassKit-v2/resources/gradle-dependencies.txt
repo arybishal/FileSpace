@@ -1,0 +1,23 @@
+// iPhone Liquid Glass System — Gradle setup
+// Backdrop 2.0.2 requires compileSdk 37.2 (minorApiLevel 2) / AGP 9.1+
+
+android {
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+}
+
+dependencies {
+    // Kyant0/AndroidLiquidGlass (Backdrop), Apache-2.0
+    implementation("io.github.kyant0:backdrop:2.0.2")
+    // Compose BOM + material3 + material-icons-extended as usual
+}
+
+// No proguard/consumer rules required for Backdrop (no reflection).
+// Rename packages in DesignTokens.kt / GlassElements.kt / UpdateCard.kt
+// to your app package after copying. See ../LIQUID-GLASS.md.
+
+// v2: where Backdrop toolchain (compileSdk 37.2/AGP 9.1/Kotlin 2.4/Compose 1.13)
+// is unavailable, implement natively behind the same element API:
+// GraphicsLayer recording + RenderEffect blur API31+ + AGSL lens API33+,
+// same tokens/topology/rules R1-R14 (see ../LIQUID-GLASS.md).

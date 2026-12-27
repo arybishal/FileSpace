@@ -14,6 +14,12 @@ import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.indication
@@ -21,6 +27,10 @@ import androidx.compose.material3.ripple
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -74,7 +84,7 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
                     shape = RoundedCornerShape(20.dp),
-                    containerColor = glassSurfaceColor().copy(alpha = glassTintAlpha(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                         GlassTokens.DialogAlpha, LocalGlassConfig.current.enabled)),
                     modifier = Modifier.widthIn(min = 220.dp),
                 ) {
@@ -501,15 +511,17 @@ fun RecentHomeScreen(state: AppState) {
         TrackScrollAnchor(state, "recent-home", recentLs,
             (recent ?: emptyList()).map { it.id },
             headerCount = if (mediaGranted) 2 else 3)
-        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 112.dp)) {
+        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 132.dp)) {
             item {
                 val main = volumes.firstOrNull()
                 Card(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)
                         .clickable { state.openRoute(Route.Storage) },
                     shape = RoundedCornerShape(18.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(
-                        containerColor = glassSurfaceColor().copy(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
                             alpha = glassTintAlpha(GlassTokens.CardAlpha,
                                 LocalGlassConfig.current.enabled))),
                 ) {
@@ -543,8 +555,7 @@ fun RecentHomeScreen(state: AppState) {
                     Card(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = glassSurfaceColor().copy(
-                                alpha = glassTintAlpha(GlassTokens.CardAlpha,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(GlassTokens.CardAlpha,
                                     LocalGlassConfig.current.enabled)))) {
                         Column(Modifier.padding(18.dp)) {
                             Text("See the newest files on this device",
@@ -736,7 +747,7 @@ fun BrowseScreen(state: AppState) {
         val browseLs = state.listState("browse")
         TrackScrollAnchor(state, "browse", browseLs,
             (rootItems ?: emptyList()).map { it.id }, headerCount = 3)
-        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 112.dp)) {
+        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 132.dp)) {
             item {
                 SectionHeader("Type", if (expanded) "Less" else "More") { expanded = !expanded }
             }
@@ -1221,5 +1232,158 @@ fun RecycleBinScreen(state: AppState) {
                 TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+// ---------- Gallery tab (user 2026-12-27) ----------
+
+/** Photos | Albums segmented glass pill (drag-slide + tap), grid
+ *  newest first, album buckets with cover+count, tap opens album
+ *  grid; viewer/editor shared with Browse (same PreviewScreen). */
+@Composable
+fun GalleryScreen(state: AppState) {
+    val context = LocalContext.current
+    var items by remember { mutableStateOf<List<FsItem>?>(null) }
+    var album by remember { mutableStateOf<String?>(null) }
+    var section by remember { mutableStateOf(0) } // 0 Photos, 1 Albums
+    var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()) {
+        mediaGranted = hasMediaPermission(context)
+    }
+    LaunchedEffect(state.resumeTick, mediaGranted) {
+        items = withContext(Dispatchers.IO) { FileEngine.galleryItems(context) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        ReferenceHeader(state, album ?: "Gallery") { state.openRoute(Route.Settings) }
+        if (album != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { album = null }, modifier = Modifier.size(48.dp)) {
+                    Icon(FsIcons.Back, contentDescription = "Back to albums")
+                }
+                Text(album!!, style = MaterialTheme.typography.titleMedium)
+            }
+        } else {
+            // Drag-slide segmented pill.
+            var pillW by remember { mutableStateOf(1) }
+            var dragFrac by remember { mutableStateOf<Float?>(null) }
+            val indicator by animateFloatAsState(
+                targetValue = dragFrac?.let {
+                    (it * 2 - 0.5f).coerceIn(0f, 1f) } ?: section.toFloat(),
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.8f, stiffness = 500f), label = "gallerySeg")
+            Box(Modifier.fillMaxWidth().padding(horizontal = 64.dp, vertical = 6.dp)
+                    .heightIn(min = 44.dp)
+                    .glassTint(RoundedCornerShape(999.dp), GlassTokens.PanelAlpha)
+                    .clip(RoundedCornerShape(999.dp))
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragFrac = it.x / size.width.toFloat() },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                dragFrac = change.position.x / size.width.toFloat() },
+                            onDragEnd = {
+                                dragFrac?.let { section = tabIndexForFraction(it, 2) }
+                                dragFrac = null },
+                            onDragCancel = { dragFrac = null })
+                    }
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .onSizeChanged {
+                        pillW = it.width.coerceAtLeast(1) }) {
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f)
+                        .height(36.dp)
+                        .offset { IntOffset(
+                            (indicator * pillW / 2).toInt(), 0) }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            RoundedCornerShape(999.dp)))
+                Row {
+                    listOf("Photos", "Albums").forEachIndexed { i, label ->
+                        Box(Modifier.weight(1f).heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { section = i },
+                            contentAlignment = Alignment.Center) {
+                            Text(label, fontSize = 13.sp, maxLines = 1, softWrap = false,
+                                fontWeight = if (section == i) FontWeight.SemiBold
+                                             else FontWeight.Normal,
+                                color = MaterialTheme.colorScheme.onSurface.copy(
+                                    alpha = if (section == i) 1f else 0.88f))
+                        }
+                    }
+                }
+            }
+        }
+        val list = items
+        when {
+            list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            list.isEmpty() && !mediaGranted -> EmptyState(
+                "Gallery needs media access",
+                "Allow photo/video access and your gallery shows here, newest first.",
+                actionLabel = "Allow media access",
+                onAction = { permLauncher.launch(mediaPermissions()) })
+            list.isEmpty() -> EmptyState("No photos or videos",
+                "Nothing in Android's media index yet.")
+            section == 1 && album == null -> {
+                val albums = remember(list) {
+                    list.groupBy { it.parentId ?: "Other" }
+                        .entries.sortedByDescending { it.value.size } }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp, 6.dp, 12.dp, 132.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(
+                        albums, key = { it.key }) { (name, albumItems) ->
+                        Column(Modifier.clickable { album = name }) {
+                            BoxWithConstraints(Modifier.aspectRatio(1f)
+                                    .clip(RoundedCornerShape(16.dp))) {
+                                FileTile(albumItems.first(),
+                                    maxWidth.value.toInt().coerceAtLeast(48), true)
+                            }
+                            Text(name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 6.dp))
+                            Text("${albumItems.size} items", fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            else -> {
+                val shown = if (album == null) list
+                            else list.filter { (it.parentId ?: "Other") == album }
+val gridState = rememberLazyGridState()
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(8.dp, 6.dp, 8.dp, 132.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(
+                        shown, key = { it.id }) { item ->
+                        BoxWithConstraints(Modifier.aspectRatio(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { state.openItem(item, shown) }) {
+                            FileTile(item, maxWidth.value.toInt().coerceAtLeast(48), true)
+                            if (item.kind == FileKind.VIDEO) {
+                                Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)) {
+                                    Text("▶", color = Color.White, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
