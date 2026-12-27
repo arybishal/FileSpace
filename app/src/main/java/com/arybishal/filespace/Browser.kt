@@ -181,6 +181,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     // Dialog / sheet states
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
     var renameItem by remember { mutableStateOf<FsItem?>(null) }
+    var compressItems by remember { mutableStateOf<List<FsItem>?>(null) }
     var deleteItems by remember { mutableStateOf<List<FsItem>?>(null) }
     var propertiesItem by remember { mutableStateOf<FsItem?>(null) }
     var showNewSheet by remember { mutableStateOf(false) }
@@ -707,6 +708,10 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                             showOverflow = false
                         }
                     }
+                    ActionRow(FsIcons.Archive, "Compress to ZIP") {
+                        compressItems = selectedItems
+                        showOverflow = false
+                    }
                     ActionRow(FsIcons.SelectAll, "Select all") {
                         selection = items?.map { it.id }?.toSet() ?: emptySet()
                         showOverflow = false
@@ -893,6 +898,12 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 ActionRow(FsIcons.FolderOpen, "Move to…") {
                     actionItem = null; destPickerFor = listOf(item) to true
                 }
+                if (isZipItem(item)) ActionRow(FsIcons.ArchiveBox, "Extract") {
+                    actionItem = null; state.openItem(item, items ?: emptyList())
+                }
+                ActionRow(FsIcons.Archive, "Compress to ZIP") {
+                    actionItem = null; compressItems = listOf(item)
+                }
                 ActionRow(FsIcons.Edit, "Rename") {
                     actionItem = null; renameItem = item
                 }
@@ -947,43 +958,19 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         }
     }
 
-    // ---- Rename dialog ----
+    // ---- Rename dialog (shared: Browse/Recent/Gallery/Search) ----
     renameItem?.let { item ->
-        var newName by remember(item.id) { mutableStateOf(item.name) }
-        var nameError by remember(item.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { renameItem = null },
-            title = { Text("Rename") },
-            text = {
-                OutlinedTextField(
-                    value = newName, onValueChange = { newName = it; nameError = null },
-                    label = { Text("New name") }, singleLine = true,
-                    isError = nameError != null,
-                    supportingText = nameError?.let { { Text(it) } },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val existing = (items?.map { it.name }?.toSet() ?: emptySet()) - item.name
-                    val err = validateName(newName, existing)
-                    if (err != null) { nameError = err; return@Button }
-                    state.scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            FileEngine.rename(context, item, newName.trim())
-                        }
-                        if (result == null) {
-                            renameItem = null
-                            state.snackbar("Renamed to ${newName.trim()}")
-                            refreshTick++
-                        } else nameError = result
-                    }
-                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rename") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameItem = null }) { Text("Cancel") }
-            },
-        )
+        RenameItemDialog(state, item,
+            existingNames = items?.map { it.name }?.toSet() ?: emptySet(),
+            onDismiss = { renameItem = null },
+            onRenamed = { renameItem = null; refreshTick++ })
+    }
+
+    compressItems?.let { toCompress ->
+        CompressDialog(state, toCompress,
+            destDir = if (currentId.startsWith("content://")) null else File(currentId),
+            onDismiss = { compressItems = null },
+            onDone = { compressItems = null; selection = emptySet(); refreshTick++ })
     }
 
     // ---- Delete confirm (Recycle Bin aware) ----
@@ -1456,50 +1443,15 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             onSaved = { msg -> state.snackbar(msg); state.resumeTick++ })
     }
     if (renameOpen) {
-        var newName by remember(current.id) { mutableStateOf(current.name) }
-        var nameError by remember(current.id) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { renameOpen = false },
-            title = { Text("Rename") },
-            text = {
-                OutlinedTextField(
-                    value = newName, onValueChange = { newName = it; nameError = null },
-                    label = { Text("New name") }, singleLine = true,
-                    isError = nameError != null,
-                    supportingText = nameError?.let { { Text(it) } },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val existing = (localSiblings.map { it.name }.toSet()) - current.name
-                    val err = validateName(newName, existing)
-                    if (err != null) { nameError = err; return@Button }
-                    val old = current
-                    state.scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            FileEngine.rename(context, old, newName.trim())
-                        }
-                        if (result == null) {
-                            val renamed = old.copy(
-                                name = newName.trim(),
-                                id = if (old.id.startsWith("content://")) old.id
-                                     else File(File(old.id).parentFile,
-                                         newName.trim()).absolutePath)
-                            state.invalidateItemCaches(old.id)
-                            localSiblings = localSiblings.map {
-                                if (it.id == old.id) renamed else it }
-                            current = renamed
-                            renameOpen = false
-                            state.snackbar("Renamed to ${newName.trim()}")
-                        } else nameError = result
-                    }
-                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Rename") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameOpen = false }) { Text("Cancel") }
-            },
-        )
+        RenameItemDialog(state, current,
+            existingNames = localSiblings.map { it.name }.toSet(),
+            onDismiss = { renameOpen = false },
+            onRenamed = { renamed ->
+                localSiblings = localSiblings.map {
+                    if (it.id == renamed.id || it.name == current.name) renamed else it }
+                current = renamed
+                renameOpen = false
+            })
     }
     if (showProperties) PropertiesSheet(state, current) { showProperties = false }
     if (confirmDelete) {

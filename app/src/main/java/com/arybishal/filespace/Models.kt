@@ -83,6 +83,19 @@ data class FolderPrefs(
 
 enum class ConflictAction { SKIP, REPLACE, KEEP_BOTH }
 
+/** True for MediaStore collection item URIs (Recent/Gallery/categories),
+ *  which are NOT SAF documents — DocumentsContract.renameDocument on
+ *  them is refused ("denied"); they rename via ContentResolver update
+ *  of DISPLAY_NAME, with system write consent when not owned. */
+fun isMediaStoreId(id: String): Boolean =
+    id.startsWith("content://media/") || id.startsWith("content://media")
+
+/** Extension changed (or dropped) by a rename — warn before applying. */
+fun extensionChanged(oldName: String, newName: String): Boolean {
+    fun ext(n: String) = n.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val o = ext(oldName); return o.isNotEmpty() && o != ext(newName)
+}
+
 /** Natural sort: file2 < file10, case-insensitive, numbers compared numerically. */
 fun naturalCompare(a: String, b: String): Int {
     var i = 0; var j = 0

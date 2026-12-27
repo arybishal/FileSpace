@@ -1,2 +1,2 @@
-LiquidGlassKit v2.0.0 (2026-12-27) — canonical ~/workspace/design/LiquidGlassKit-v2/
-LiquidGlassKit.zip here now contains v2 (folder LiquidGlassKit-v2/). Rules R1-R14 in LIQUID-GLASS.md.
+LiquidGlassKit v3.0.0 (2026-12-27) — canonical ~/workspace/design/LiquidGlassKit-v3/
+Exact copy of FileSpace v0.3.0 Glass.kt (sha256 9463cd45...bea75). R0: verbatim everywhere, buttons/top boxes same glass, never lighter. LiquidGlassKit.zip here now contains v3.

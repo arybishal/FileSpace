@@ -8,6 +8,12 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -252,8 +258,17 @@ fun PhotoEditor(item: FsItem, onClose: () -> Unit, onSaved: (String) -> Unit) {
                     contentScale = ContentScale.Fit)
             }
         }
-        // Tool panels (front, thumb reach).
-        when (tool) {
+        // Tool panels (front, thumb reach), animated switch 200ms,
+        // instant when system animations are off.
+        val editorAnimate = rememberAnimationsEnabled()
+        AnimatedContent(targetState = tool, label = "editorTool",
+            transitionSpec = {
+                if (editorAnimate)
+                    (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 })
+                        .togetherWith(fadeOut(tween(120)))
+                else fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
+            }) { currentTool ->
+        when (currentTool) {
             "Crop" -> Row(Modifier.horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -311,6 +326,7 @@ fun PhotoEditor(item: FsItem, onClose: () -> Unit, onSaved: (String) -> Unit) {
                 adj("Straighten", params.straighten, -15f..15f) {
                     params = params.copy(straighten = it) }
             }
+        }
         }
         Row(Modifier.fillMaxWidth().navigationBarsPadding()
                 .padding(horizontal = 10.dp, vertical = 8.dp)

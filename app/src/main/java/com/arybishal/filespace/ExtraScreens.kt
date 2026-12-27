@@ -439,6 +439,8 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
     var showProperties by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var compressOpen by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text(item.name, style = MaterialTheme.typography.titleMedium,
@@ -461,12 +463,30 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
                 if (state.isBookmarked(item)) "Remove bookmark" else "Bookmark") {
                 onDismiss(); state.toggleBookmark(item)
             }
+            if (isZipItem(item)) ActionRow(FsIcons.ArchiveBox, "Extract") {
+                onDismiss(); state.openItem(item, siblings)
+            }
+            ActionRow(FsIcons.Archive, "Compress to ZIP") { compressOpen = true }
+            ActionRow(FsIcons.Edit, "Rename") { renameOpen = true }
             ActionRow(FsIcons.Info, "Properties") { showProperties = true }
             HorizontalDivider()
             ActionRow(FsIcons.Trash,
                 if (isTrashable(item)) "Move to Recycle Bin" else "Delete permanently",
                 destructive = true) { confirmDelete = true }
         }
+    }
+    if (renameOpen) {
+        RenameItemDialog(state, item,
+            existingNames = siblings.map { it.name }.toSet(),
+            onDismiss = { renameOpen = false },
+            onRenamed = { renameOpen = false; onDismiss(); onChanged() })
+    }
+    if (compressOpen) {
+        CompressDialog(state, listOf(item),
+            destDir = if (item.id.startsWith("content://")) null
+                      else java.io.File(item.id).parentFile,
+            onDismiss = { compressOpen = false },
+            onDone = { compressOpen = false; onDismiss(); onChanged() })
     }
     if (showProperties) PropertiesSheet(state, item) { showProperties = false }
     if (confirmDelete) {
@@ -1339,7 +1359,7 @@ fun GalleryScreen(state: AppState) {
                 ) {
                     items(
                         albums, key = { it.key }) { (name, albumItems) ->
-                        Column(Modifier.clickable { album = name }) {
+                        Column(Modifier.animateItem().clickable { album = name }) {
                             BoxWithConstraints(Modifier.aspectRatio(1f)
                                     .clip(RoundedCornerShape(16.dp))) {
                                 FileTile(albumItems.first(),
@@ -1368,7 +1388,7 @@ val gridState = rememberLazyGridState()
                 ) {
                     items(
                         shown, key = { it.id }) { item ->
-                        BoxWithConstraints(Modifier.aspectRatio(1f)
+                        BoxWithConstraints(Modifier.animateItem().aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { state.openItem(item, shown) }) {
                             FileTile(item, maxWidth.value.toInt().coerceAtLeast(48), true)

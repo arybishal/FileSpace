@@ -1,7 +1,10 @@
 package com.arybishal.filespace
 
 import android.content.ContentUris
+import android.app.RecoverableSecurityException
+import android.content.ContentValues
 import android.content.Context
+import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -574,6 +577,78 @@ object FileEngine {
                 is Dest.SafDest -> if (Saf.createFile(dest.context, dest.uri, "text/plain", name) != null) null else "The provider refused to create this file."
             }
         } catch (e: Exception) { e.message ?: "Could not create file." }
+    }
+
+    sealed class RenameOutcome {
+        object Success : RenameOutcome()
+        data class Error(val message: String) : RenameOutcome()
+        /** Android needs the user's write consent first (API 30+
+         *  createWriteRequest / RecoverableSecurityException). Launch
+         *  [sender], then retry the same rename on RESULT_OK. */
+        data class NeedsConsent(val sender: IntentSender) : RenameOutcome()
+    }
+
+    /** Shared rename for Browse/Recent/Gallery/Search/categories.
+     *  MediaStore items (Recent etc.) rename via DISPLAY_NAME update —
+     *  the old path sent them to DocumentsContract.renameDocument,
+     *  which Android refuses for media URIs (user: "denied"). */
+    fun renameOutcome(context: Context, item: FsItem, newName: String): RenameOutcome {
+        fatNameProblem(newName)?.let { return RenameOutcome.Error(it) }
+        if (isMediaStoreId(item.id)) return renameMediaStore(context, item, newName)
+        val err = rename(context, item, newName)
+        return if (err == null) RenameOutcome.Success else RenameOutcome.Error(err)
+    }
+
+    private fun renameMediaStore(context: Context, item: FsItem, newName: String): RenameOutcome {
+        val uri = Uri.parse(item.id)
+        // Conflict: same folder (RELATIVE_PATH) already has that name.
+        runCatching {
+            val rel = context.contentResolver.query(uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null }
+            if (rel != null && Build.VERSION.SDK_INT >= 29) {
+                val clash = context.contentResolver.query(
+                    MediaStore.Files.getContentUri("external"),
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND " +
+                        "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
+                        "${MediaStore.MediaColumns._ID}<>?",
+                    arrayOf(rel, newName, ContentUris.parseId(uri).toString()),
+                    null)?.use { it.count > 0 } == true
+                if (clash) return RenameOutcome.Error(
+                    "An item with this name already exists in the same folder")
+            }
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+            if (extensionChanged(item.name, newName))
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeForName(newName))
+        }
+        return try {
+            val updated = context.contentResolver.update(uri, values, null, null)
+            if (updated > 0) RenameOutcome.Success
+            else consentOrError(context, uri,
+                "Android would not rename this file. It may belong to another app — allow access when Android asks, or rename it from its folder in Browse.")
+        } catch (e: RecoverableSecurityException) {
+            if (Build.VERSION.SDK_INT >= 29)
+                RenameOutcome.NeedsConsent(e.userAction.actionIntent.intentSender)
+            else RenameOutcome.Error("Android denied renaming this file.")
+        } catch (e: SecurityException) {
+            consentOrError(context, uri,
+                "Android denied renaming this file. Allow access when Android asks, or rename it from its folder in Browse.")
+        } catch (e: Exception) {
+            RenameOutcome.Error(e.message ?: "Rename failed.")
+        }
+    }
+
+    private fun consentOrError(context: Context, uri: Uri, message: String): RenameOutcome {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val pending = runCatching {
+                MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
+            }.getOrNull()
+            if (pending != null) return RenameOutcome.NeedsConsent(pending.intentSender)
+        }
+        return RenameOutcome.Error(message)
     }
 
     fun rename(context: Context, item: FsItem, newName: String): String? {

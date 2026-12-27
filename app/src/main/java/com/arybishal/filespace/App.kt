@@ -67,6 +67,7 @@ sealed class Route {
     object Search : Route()
     object Transfers : Route()
     data class Preview(val item: FsItem, val siblings: List<FsItem>) : Route()
+    data class Archive(val item: FsItem) : Route()
     object AllBookmarks : Route()
     object AllRecents : Route()
     object RecentAll : Route()
@@ -307,6 +308,8 @@ class AppState(
             val place = places().firstOrNull { it.id == item.placeId }
                 ?: Place(item.placeId, "Folder", PlaceKind.INTERNAL, item.id)
             openRoute(Route.Browser(place, item.id, item.name))
+        } else if (isZipItem(item)) {
+            openRoute(Route.Archive(item))
         } else {
             openRoute(Route.Preview(item, siblings))
         }
@@ -396,17 +399,24 @@ fun TrackGridAnchor(state: AppState, key: String, gridState: LazyGridState,
  *  no flash and the restored list is already in place underneath. */
 @Composable
 fun NavMotion(contentKey: String, depth: Int, preview: Boolean = false,
+              tabIndex: Int = -1,
               content: @Composable () -> Unit) {
     var prevDepth by remember { mutableStateOf(depth) }
+    var prevTab by remember { mutableStateOf(tabIndex) }
+    // Tab switch slides in tab order (Recent<Browse<Gallery), pushed
+    // screens slide forward, back slides reverse — incoming only,
+    // opaque, no fade, so no ghost double-text.
     val direction = when {
         depth > prevDepth -> 1
         depth < prevDepth -> -1
+        tabIndex >= 0 && prevTab >= 0 && tabIndex != prevTab ->
+            if (tabIndex > prevTab) 1 else -1
         else -> 0
     }
     val progress = remember(contentKey) { Animatable(0f) }
     val animate = rememberAnimationsEnabled()
     LaunchedEffect(contentKey) {
-        prevDepth = depth
+        prevDepth = depth; prevTab = tabIndex
         if (animate) progress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
         else progress.snapTo(1f) // system animations off: instant
     }
@@ -653,11 +663,13 @@ fun FileSpaceRoot() {
                   null -> "tab:$tab"
                   is Route.Browser -> "browser:${r.place.id}:${r.startId}"
                   is Route.Preview -> "preview:${r.item.id}"
+                  is Route.Archive -> "archive:${r.item.id}"
                   is Route.Category -> "category:${r.category.key}"
                   is Route.RemoteBrowser -> "remote:${r.accountId}:${r.rootUrl}"
                   else -> r.javaClass.simpleName
               }
-              NavMotion(motionKey, stack.size, preview = current is Route.Preview) {
+              NavMotion(motionKey, stack.size, preview = current is Route.Preview,
+                tabIndex = if (current == null) tab.ordinal else -1) {
                 when (val route = current) {
                     null -> when (tab) {
                         Tab.RECENT -> RecentHomeScreen(state)
@@ -669,6 +681,7 @@ fun FileSpaceRoot() {
                     is Route.Search -> SearchScreen(state)
                     is Route.Transfers -> TransfersScreen(state)
                     is Route.Preview -> PreviewScreen(state, route.item, route.siblings)
+                    is Route.Archive -> ArchiveScreen(state, route.item)
                     is Route.AllBookmarks -> BookmarkListScreen(state)
                     is Route.AllRecents -> RecentListScreen(state)
                     is Route.RecentAll -> RecentAllScreen(state)

@@ -9,7 +9,9 @@ Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` ver
   scroll restore on back, compact density, Settings/Cloud "Add cloud
   account" (WebDAV/Nextcloud/ownCloud real; OneDrive/Dropbox/Drive
   pending OAuth registration/review), icon Option 1 locked.
-- **Last verified build:** FileSpace-v0.3.0.apk (code 11, 1,638,007 B),
+- **Last verified build:** FileSpace-v0.3.1.apk (code 12) Recent rename
+  fix (MediaStore DISPLAY_NAME + write consent, shared dialog);
+  previous FileSpace-v0.3.0.apk (code 11, 1,638,007 B),
   tests 123/123 JUnitCore (117 + 6 GlassTest), same cert as v0.1.8,
   aapt2 badging + icon/manifest verified, launch audit done.
   Phone launch + glass look/smoothness + live FTP UNVERIFIED.

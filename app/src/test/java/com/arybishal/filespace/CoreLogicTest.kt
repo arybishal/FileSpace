@@ -321,3 +321,18 @@ class CoreLogicTest {
         assertNotNull(items[0].modifiedAt); assertNotNull(items[1].modifiedAt)
     }
 }
+
+class RenameLogicTest {
+    @org.junit.Test fun mediaStoreIdsDetected() {
+        org.junit.Assert.assertTrue(isMediaStoreId("content://media/external/images/media/123"))
+        org.junit.Assert.assertTrue(isMediaStoreId("content://media/external/file/9"))
+        org.junit.Assert.assertFalse(isMediaStoreId("content://com.android.externalstorage.documents/tree/primary%3ADownload"))
+        org.junit.Assert.assertFalse(isMediaStoreId("/storage/emulated/0/Download/a.jpg"))
+    }
+    @org.junit.Test fun extensionChangeWarns() {
+        org.junit.Assert.assertTrue(extensionChanged("a.jpg", "a.png"))
+        org.junit.Assert.assertTrue(extensionChanged("a.jpg", "a"))
+        org.junit.Assert.assertFalse(extensionChanged("a.jpg", "b.JPG"))
+        org.junit.Assert.assertFalse(extensionChanged("README", "notes"))
+    }
+}

@@ -2,6 +2,31 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-27 (v0.3.1, Recent rename + ZIP + animations)
+- ZIP: tap .zip opens archive viewer (entries/sizes), Extract here /
+  Extract to folder (new folder in Download or picker), Compress to
+  ZIP from selection/item/folder menus (name dialog, progress/cancel,
+  conflict keep-both on extract, no silent overwrite), front extract
+  buttons, zip-slip blocked, zip-bomb limits (10k entries / 2 GB /
+  100x ratio), password ZIP honest unsupported, MediaStore/Recent
+  ZIP extracts to Download/<name>. Tests: slip/bomb/roundtrip.
+- Animations everywhere: tab-order slide, folder/preview open+back
+  slide/scale, gallery/album/archive item animateItem, editor tool
+  panel 200ms switch, selection bars slide, pill/toggle spring —
+  incoming-only opaque (no ghost), system animations-off respected,
+  exact scroll restore untouched.
+- Cause: Recent/Gallery/category items are MediaStore URIs; rename
+  sent them to DocumentsContract.renameDocument (SAF only), which
+  Android refuses. Now one shared RenameItemDialog everywhere
+  (Browse/Recent/Gallery/Search/categories/preview + Rename row in
+  the Recent/category action sheet): MediaStore DISPLAY_NAME update,
+  system write-consent sheet (createWriteRequest /
+  RecoverableSecurityException) with retry when another app owns the
+  file, same-folder conflict check, extension-change warning,
+  honest error instead of bare "denied", caches refreshed with
+  scroll anchors untouched. Code 12, same signing cert.
+  Phone rename/consent flow UNVERIFIED.
+
 ## 2026-12-27 (v0.3.0, one big update: glass fixes + Gallery + editors)
 - All v0.2.0 phone defects fixed (kit v2 R1-R14): single surface
   (shadow 0), near-opaque sheets/dialogs/menus, contrast, drag-slide
