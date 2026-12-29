@@ -92,6 +92,13 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     var permissionState by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableStateOf(0) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectionAnchor by remember { mutableStateOf<String?>(null) }
+    fun longPressSelect(item: FsItem) {
+        val ordered = (items ?: emptyList()).map { it.id }
+        selection = if (selection.isEmpty() || selectionAnchor == null) {
+            selectionAnchor = item.id; selection + item.id
+        } else selection + rangeSelectionIds(ordered, selectionAnchor, item.id)
+    }
     var typeFilter by remember { mutableStateOf<FileKind?>(null) }
     val prefs = state.prefsFor(currentId)
     val showHidden = prefs.showHidden ?: state.settings.showHidden
@@ -351,6 +358,14 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                             Icon(FsIcons.Close, contentDescription = "Clear selection")
                         }
                     },
+                    actions = {
+                        TextButton(onClick = {
+                            selection = (items ?: emptyList()).map { it.id }.toSet()
+                        }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Icon(FsIcons.SelectAll, null, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(5.dp)); Text("Select all")
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(GlassTokens.PanelAlpha, LocalGlassConfig.current.enabled))),
                 )
@@ -395,15 +410,11 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     backdrop = browserBackdrop,
                     leadingText = "${selection.size}",
                     actions = listOf(
-                        BottomAction(FsIcons.Copy, "Copy") {
-                            state.clipboard = selectedItems; state.clipboardMove = false
-                            val n = selectedItems.size; selection = emptySet()
-                            state.snackbar("Copied $n item(s) — open a folder and tap Paste")
+                        BottomAction(FsIcons.Copy, "Copy to") {
+                            destPickerFor = selectedItems to false
                         },
-                        BottomAction(FsIcons.Move, "Move") {
-                            state.clipboard = selectedItems; state.clipboardMove = true
-                            val n = selectedItems.size; selection = emptySet()
-                            state.snackbar("Cut $n item(s) — open a folder and tap Paste")
+                        BottomAction(FsIcons.Move, "Move to") {
+                            destPickerFor = selectedItems to true
                         },
                         BottomAction(FsIcons.Share, "Share") {
                             runCatching { shareItemsPublic(context, selectedItems) }
@@ -609,7 +620,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                                         stack = stack + (item.id to item.name)
                                     } else state.openItem(item, list)
                                 },
-                                onLongPress = { selection = selection + item.id },
+                                onLongPress = { longPressSelect(item) },
                                 onOverflow = { actionItem = item })
                         }
                     }
@@ -686,7 +697,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                                             stack = stack + (item.id to item.name)
                                         } else state.openItem(item, list)
                                     },
-                                    onLongPress = { selection = selection + item.id },
+                                    onLongPress = { longPressSelect(item) },
                                     onOverflow = { actionItem = item })
                             }
                         }
@@ -924,38 +935,11 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         }
     }
 
-    // ---- Destination picker ----
+    // ---- Destination picker (shared: Internal/Download/OTG) ----
     destPickerFor?.let { (sourceItems, move) ->
-        LaunchedEffect(Unit) { state.refreshPlaces() }
-        ModalBottomSheet(onDismissRequest = { destPickerFor = null }) {
-            Column(Modifier.padding(bottom = 24.dp)) {
-                Text(if (move) "Move to" else "Copy to",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-                state.places().forEach { p ->
-                    ActionRow(
-                        when (p.kind) {
-                            PlaceKind.INTERNAL -> FsIcons.Phone
-                            PlaceKind.VOLUME -> FsIcons.SdCard
-                            else -> FsIcons.FolderOpen
-                        },
-                        p.label,
-                        reason = if (p.available) "Root folder" else "Not available",
-                        enabled = p.available,
-                    ) {
-                        destPickerFor = null
-                        val dest: FileEngine.Dest = if (p.kind == PlaceKind.SAF) {
-                            FileEngine.Dest.SafDest(context, Uri.parse(p.rootRef))
-                        } else FileEngine.Dest.Path(File(p.rootRef))
-                        startPaste(sourceItems, dest, move)
-                    }
-                }
-                Text("Tip: Copy/Cut then Paste lets you pick any subfolder.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            }
-        }
+        DestinationPickerSheet(state, sourceItems, move,
+            onDismiss = { destPickerFor = null },
+            onDone = { destPickerFor = null; selection = emptySet(); refreshTick++ })
     }
 
     // ---- Rename dialog (shared: Browse/Recent/Gallery/Search) ----

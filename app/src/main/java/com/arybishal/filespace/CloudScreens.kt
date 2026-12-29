@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -197,7 +199,7 @@ fun AddCloudScreen(state: AppState) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, title: String) {
     val context = LocalContext.current
@@ -225,6 +227,8 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
     var deleteItem by remember { mutableStateOf<RemoteItem?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
     var showRemoveAccount by remember { mutableStateOf(false) }
+    val sel = rememberSelectionState()
+    var confirmBatchDelete by remember { mutableStateOf(false) }
 
     suspend fun client(): WebDavClient? {
         val acc = account ?: return null
@@ -248,7 +252,11 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
     }
 
     BackHandler {
-        if (stack.size > 1) stack = stack.dropLast(1) else state.goBack()
+        when {
+            sel.active -> sel.clear()
+            stack.size > 1 -> stack = stack.dropLast(1)
+            else -> state.goBack()
+        }
     }
 
     val uploadPicker = rememberLauncherForActivityResult(
@@ -302,6 +310,10 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
                 }
             })
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        SelectionHeader(sel,
+            (items ?: emptyList()).filter { sel.isSelected(it.href) }
+                .map { FsItem(it.href, it.name, it.isFolder, it.size) },
+            (items ?: emptyList()).map { it.href })
         Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
             items == null -> Box(Modifier.fillMaxSize(),
@@ -322,14 +334,23 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
                 contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(items!!, key = { it.href }) { item ->
                     Row(Modifier.fillMaxWidth()
-                        .clickable {
-                            if (item.isFolder) {
-                                stack = stack + (item.href.trimEnd('/') + "/" to item.name)
-                            } else actionItem = item
-                        }
+                        .combinedClickable(
+                            onClick = {
+                                if (sel.active) sel.toggle(item.href)
+                                else if (item.isFolder) {
+                                    stack = stack + (item.href.trimEnd('/') + "/" to item.name)
+                                } else actionItem = item
+                            },
+                            onLongClick = {
+                                sel.longPress(item.href, items!!.map { it.href })
+                            })
                         .padding(horizontal = 16.dp, vertical = 9.dp)
                         .heightIn(min = 52.dp),
                         verticalAlignment = Alignment.CenterVertically) {
+                        if (sel.active) Checkbox(
+                            checked = sel.isSelected(item.href),
+                            onCheckedChange = { sel.toggle(item.href) },
+                            modifier = Modifier.size(48.dp))
                         Icon(
                             if (item.isFolder) FsIcons.Folder else FsIcons.Doc,
                             contentDescription = null,
@@ -361,8 +382,46 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
             }
         }
         }
-        // Front actions in thumb reach (upload/new/refresh).
-    BottomActionBar(listOf(
+        // Front actions in thumb reach (upload/new/refresh), or
+        // selection actions while selecting.
+    if (sel.active) {
+        val chosen = (items ?: emptyList()).filter { sel.isSelected(it.href) }
+        BottomActionBar(leadingText = "${chosen.size}", actions = listOf(
+            BottomAction(FsIcons.Download, "Download",
+                enabled = chosen.any { !it.isFolder }) {
+                busy = true
+                state.scope.launch {
+                    var ok = 0; var failed = 0
+                    val c = client()
+                    for (item in chosen.filter { !it.isFolder }) {
+                        val r = runCatching {
+                            if (c == null) throw CloudException("Account missing.")
+                            withContext(Dispatchers.IO) {
+                                val tmp = File(context.cacheDir,
+                                    "dl_${System.currentTimeMillis()}_$ok")
+                                try {
+                                    c.download(item, tmp)
+                                    saveToDownloads(context, tmp, item.name,
+                                        item.modifiedAt)
+                                } finally { tmp.delete() }
+                            }
+                        }
+                        if (r.isSuccess) ok++ else failed++
+                    }
+                    busy = false; sel.clear()
+                    state.snackbar("Downloaded $ok item(s)" +
+                        if (failed > 0) ", $failed failed" else "")
+                }
+            },
+            BottomAction(FsIcons.SelectAll, "Select all") {
+                sel.selectAll((items ?: emptyList()).map { it.href })
+            },
+            BottomAction(FsIcons.Trash, "Delete", destructive = true) {
+                confirmBatchDelete = true
+            },
+            BottomAction(FsIcons.Close, "Clear") { sel.clear() },
+        ))
+    } else BottomActionBar(listOf(
         BottomAction(FsIcons.Upload, "Upload") {
             uploadPicker.launch(arrayOf("*/*")) },
         BottomAction(FsIcons.CreateNewFolder, "New folder") {
@@ -487,6 +546,40 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
             },
             dismissButton = {
                 TextButton(onClick = { showNewFolder = false }) { Text("Cancel", maxLines = 1) }
+            })
+    }
+    if (confirmBatchDelete) {
+        val chosen = (items ?: emptyList()).filter { sel.isSelected(it.href) }
+        AlertDialog(onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("Delete ${chosen.size} item(s) from server?") },
+            text = { Text("They will be deleted on the server. " +
+                "This does not go to the Recycle Bin.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmBatchDelete = false; busy = true
+                    state.scope.launch {
+                        var ok = 0; var failed = 0
+                        val c = client()
+                        for (item in chosen) {
+                            val r = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    (c ?: throw CloudException("Account missing."))
+                                        .delete(item)
+                                }
+                            }
+                            if (r.isSuccess) ok++ else failed++
+                        }
+                        busy = false; sel.clear(); refreshTick++
+                        state.snackbar("Deleted $ok of ${chosen.size} item(s)" +
+                            if (failed > 0) ", $failed failed" else "")
+                    }
+                }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Delete permanently", maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) {
+                    Text("Cancel", maxLines = 1) }
             })
     }
     if (showRemoveAccount) {

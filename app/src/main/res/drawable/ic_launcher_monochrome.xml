@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Themed/monochrome variant of Icon Option 1: folder silhouette. -->
+<!-- Themed/monochrome variant of minimalist Option 1: folder silhouette. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
     <path android:fillColor="#000000"
-        android:pathData="M24,76 L24,44 Q24,38 30,38 L46,38 Q52,38 54.5,44 L56,47 Q57,49 60,49 L78,49 Q84,49 84,55 L84,70 Q84,76 78,76 Z" />
+        android:pathData="M26,72 L26,46 Q26,40 32,40 L45,40 Q51,40 52.5,45.5 Q53.5,49 57,49 L76,49 Q82,49 82,55 L82,66 Q82,72 76,72 L32,72 Q26,72 26,66 Z" />
 </vector>

@@ -694,6 +694,8 @@ fun StorageScreen(state: AppState) {
     var binBytes by remember { mutableStateOf<Long?>(null) }
     val scan = rememberStorageScan(state)
     val animate = rememberAnimationsEnabled()
+    val sel = rememberSelectionState()
+    var actionItem by remember { mutableStateOf<FsItem?>(null) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             volumes = FileEngine.volumes(context)
@@ -701,6 +703,7 @@ fun StorageScreen(state: AppState) {
             binBytes = Trash.totalSize(context)
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Storage", onBack = state.goBack,
             actions = {
@@ -781,18 +784,26 @@ fun StorageScreen(state: AppState) {
                 }
                 if (r.largestFiles.isNotEmpty()) {
                     item { SectionHeader("Largest files") }
+                    item {
+                        SelectionHeader(sel,
+                            r.largestFiles.map { it.toFsItem() }
+                                .filter { sel.isSelected(it.id) },
+                            r.largestFiles.map { it.path })
+                    }
                     items(r.largestFiles.take(20)) { file ->
                         val item = file.toFsItem()
-                        FileListRow(item, selected = false, selectionMode = false,
+                        FileListRow(item, selected = sel.isSelected(item.id),
+                            selectionMode = sel.active,
                             compact = state.settings.compactRows,
                             showThumb = state.settings.thumbnails,
                             onTap = {
-                                state.openItem(item, r.largestFiles.map { it.toFsItem() })
+                                if (sel.active) sel.toggle(item.id)
+                                else state.openItem(item, r.largestFiles.map { it.toFsItem() })
                             },
-                            onLongPress = {},
-                            onOverflow = {
-                                state.openItem(item, r.largestFiles.map { it.toFsItem() })
-                            })
+                            onLongPress = {
+                                sel.longPress(item.id, r.largestFiles.map { it.path })
+                            },
+                            onOverflow = { actionItem = item })
                     }
                 }
                 item {
@@ -825,7 +836,7 @@ fun StorageScreen(state: AppState) {
                     onClick = { state.openRoute(Route.Cleanup) })
             }
         }
-        BottomActionBar(listOf(
+        if (!sel.active) BottomActionBar(listOf(
             BottomAction(FsIcons.Trash, "Recycle Bin") {
                 state.openRoute(Route.RecycleBin)
             },
@@ -840,6 +851,20 @@ fun StorageScreen(state: AppState) {
                 }
             },
         ))
+    }
+    Box(Modifier.align(Alignment.BottomCenter)) {
+        SelectionActions(state, sel,
+            (scan.result?.largestFiles ?: emptyList()).map { it.toFsItem() }
+                .filter { sel.isSelected(it.id) },
+            (scan.result?.largestFiles ?: emptyList()).map { it.path },
+            onChanged = { scan.runAgain() })
+    }
+    }
+    actionItem?.let { item ->
+        ItemActionSheet(state, item,
+            (scan.result?.largestFiles ?: emptyList()).map { it.toFsItem() },
+            onDismiss = { actionItem = null },
+            onChanged = { scan.runAgain() })
     }
 }
 
@@ -874,6 +899,7 @@ fun CleanupScreen(state: AppState) {
     fun toggle(path: String) {
         selected = if (path in selected) selected - path else selected + path
     }
+    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Clean up", onBack = state.goBack,
@@ -916,6 +942,13 @@ fun CleanupScreen(state: AppState) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            }
+            if (selectedFiles.isNotEmpty()) {
+                item {
+                    Text("${selectedFiles.size} selected · ${formatSize(selectedBytes)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
             }
             freedNote?.let { note ->
                 item {
@@ -1032,6 +1065,8 @@ fun CleanupScreen(state: AppState) {
         if (selectedFiles.isNotEmpty()) {
             BottomActionBar(
                 actions = listOf(
+                    BottomAction(FsIcons.SelectAll, "Select all") {
+                        selected = selectable.keys.toSet() },
                     BottomAction(FsIcons.Close, "Clear") { selected = emptySet() },
                     BottomAction(FsIcons.Trash,
                         "Bin ${selectedFiles.size} · ${formatSize(selectedBytes)}",

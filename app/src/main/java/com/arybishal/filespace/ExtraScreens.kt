@@ -562,6 +562,7 @@ fun RecentHomeScreen(state: AppState) {
     var binSize by remember { mutableStateOf(0L) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
+    val sel = rememberSelectionState()
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) {
         mediaGranted = hasMediaPermission(context)
@@ -580,8 +581,11 @@ fun RecentHomeScreen(state: AppState) {
             binCount = entries.size; binSize = entries.sumOf { it.size }
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         ReferenceHeader(state, "Recent") { state.openRoute(Route.Settings) }
+        SelectionHeader(sel, (recent ?: emptyList()).filter { sel.isSelected(it.id) },
+            (recent ?: emptyList()).map { it.id })
         val recentLs = state.listState("recent-home")
         TrackScrollAnchor(state, "recent-home", recentLs,
             (recent ?: emptyList()).map { it.id },
@@ -658,10 +662,12 @@ fun RecentHomeScreen(state: AppState) {
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 }
                 else -> items(list, key = { it.id }) { item ->
-                    FileListRow(item, selected = false, selectionMode = false,
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
-                        onTap = { state.openItem(item, list) },
-                        onLongPress = { actionItem = item },
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, list) },
+                        onLongPress = { sel.longPress(item.id, list.map { it.id }) },
                         onOverflow = { actionItem = item })
                 }
             }
@@ -678,7 +684,8 @@ fun RecentHomeScreen(state: AppState) {
                     SettingsRow(FsIcons.Bookmark, b.label, if (b.isFolder) "Folder" else "File",
                         onClick = {
                             state.openItem(FsItem(b.itemId, b.label, b.isFolder, placeId = b.placeId),
-                                emptyList())
+                                state.bookmarks.map {
+                                    FsItem(it.itemId, it.label, it.isFolder, placeId = it.placeId) })
                         })
                 }
             }
@@ -690,11 +697,19 @@ fun RecentHomeScreen(state: AppState) {
                         r.name, formatDate(r.openedAt),
                         onClick = {
                             state.openItem(FsItem(r.itemId, r.name, r.isFolder, placeId = r.placeId),
-                                emptyList())
+                                state.recents.map {
+                                    FsItem(it.itemId, it.name, it.isFolder, placeId = it.placeId) })
                         })
                 }
             }
         }
+    }
+    Box(Modifier.align(Alignment.BottomCenter)) {
+        SelectionActions(state, sel,
+            (recent ?: emptyList()).filter { sel.isSelected(it.id) },
+            (recent ?: emptyList()).map { it.id },
+            onChanged = { state.resumeTick++ })
+    }
     }
     actionItem?.let { item ->
         ItemActionSheet(state, item, recent ?: emptyList(),
@@ -709,6 +724,7 @@ fun RecentAllScreen(state: AppState) {
     val context = LocalContext.current
     var recent by remember { mutableStateOf(state.recentAllCache) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
+    val sel = rememberSelectionState()
     LaunchedEffect(state.resumeTick) {
         val job = coroutineContext[Job]
         recent = withContext(Dispatchers.IO) {
@@ -717,6 +733,7 @@ fun RecentAllScreen(state: AppState) {
         ensureActive()
         state.recentAllCache = recent
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Recent files", subtitle = "Newest added to this device first",
             onBack = state.goBack)
@@ -729,19 +746,29 @@ fun RecentAllScreen(state: AppState) {
                 "Allow media access in Settings, then download or add a file — " +
                 "it will appear here first.")
             else -> {
+                SelectionHeader(sel, list.filter { sel.isSelected(it.id) }, list.map { it.id })
                 val ls = state.listState("recent-all")
                 TrackScrollAnchor(state, "recent-all", ls, list.map { it.id })
                 LazyColumn(state = ls, modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { item ->
-                    FileListRow(item, selected = false, selectionMode = false,
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
-                        onTap = { state.openItem(item, list) },
-                        onLongPress = { actionItem = item },
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, list) },
+                        onLongPress = { sel.longPress(item.id, list.map { it.id }) },
                         onOverflow = { actionItem = item })
                 }
                 }
             }
         }
+    }
+    Box(Modifier.align(Alignment.BottomCenter)) {
+        SelectionActions(state, sel,
+            (recent ?: emptyList()).filter { sel.isSelected(it.id) },
+            (recent ?: emptyList()).map { it.id },
+            onChanged = { state.resumeTick++ })
+    }
     }
     actionItem?.let { item ->
         ItemActionSheet(state, item, recent ?: emptyList(),
@@ -765,6 +792,8 @@ fun BrowseScreen(state: AppState) {
     var binCount by remember { mutableStateOf(0) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
+    val sel = rememberSelectionState()
+    var actionItem by remember { mutableStateOf<FsItem?>(null) }
     var sortKey by remember { mutableStateOf(SortKey.NAME) }
     var ascending by remember { mutableStateOf(true) }
     val permLauncher = rememberLauncherForActivityResult(
@@ -817,8 +846,11 @@ fun BrowseScreen(state: AppState) {
     val moreKeys = listOf("downloads", "apks", "archives", "large")
     val shownKeys = if (expanded) firstKeys + moreKeys else firstKeys
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         ReferenceHeader(state, "Browse") { showSortSheet = true }
+        SelectionHeader(sel, (rootItems ?: emptyList()).filter { sel.isSelected(it.id) },
+            (rootItems ?: emptyList()).map { it.id })
         val browseLs = state.listState("browse")
         TrackScrollAnchor(state, "browse", browseLs,
             (rootItems ?: emptyList()).map { it.id }, headerCount = 3)
@@ -885,21 +917,13 @@ fun BrowseScreen(state: AppState) {
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 }
                 else -> items(list, key = { it.id }) { item ->
-                    FileListRow(item, selected = false, selectionMode = false,
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
-                        onTap = { state.openItem(item, list) },
-                        onLongPress = {
-                            state.openRoute(Route.Browser(
-                                Place("internal", "Internal storage", PlaceKind.INTERNAL,
-                                    internalRoot.absolutePath),
-                                internalRoot.absolutePath, "Internal storage"))
-                        },
-                        onOverflow = {
-                            state.openRoute(Route.Browser(
-                                Place("internal", "Internal storage", PlaceKind.INTERNAL,
-                                    internalRoot.absolutePath),
-                                internalRoot.absolutePath, "Internal storage"))
-                        })
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, list) },
+                        onLongPress = { sel.longPress(item.id, list.map { it.id }) },
+                        onOverflow = { actionItem = item })
                 }
             }
             item { SectionHeader("Places") }
@@ -913,8 +937,9 @@ fun BrowseScreen(state: AppState) {
                     },
                     title = place.label,
                     subtitle = when {
-                        !place.available -> "Not available right now"
-                        place.kind == PlaceKind.SAF -> "Added via system picker"
+                        !place.available -> "Not available — USB/OTG device removed?"
+                        place.kind == PlaceKind.SAF -> "USB / OTG / added folder — copy/move to Internal inside"
+                        place.removable -> "Removable storage (USB / OTG / SD)"
                         else -> place.rootRef
                     },
                     onClick = { state.openRoute(Route.Browser(place, place.rootRef, place.label)) },
@@ -937,7 +962,7 @@ fun BrowseScreen(state: AppState) {
                 Button(onClick = { addFolder(false) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).heightIn(min = 52.dp)) {
                     Icon(FsIcons.Plus, null); Spacer(Modifier.width(8.dp))
-                    Text("Add a folder (SD card, USB, other apps)")
+                    Text("Add USB / OTG / SD storage")
                 }
             }
             item {
@@ -967,11 +992,26 @@ fun BrowseScreen(state: AppState) {
                         onClick = {
                             state.openItem(
                                 FsItem(b.itemId, b.label, b.isFolder,
-                                    placeId = b.placeId), emptyList())
+                                    placeId = b.placeId),
+                                state.bookmarks.map {
+                                    FsItem(it.itemId, it.label, it.isFolder,
+                                        placeId = it.placeId) })
                         })
                 }
             }
         }
+    }
+    Box(Modifier.align(Alignment.BottomCenter)) {
+        SelectionActions(state, sel,
+            (rootItems ?: emptyList()).filter { sel.isSelected(it.id) },
+            (rootItems ?: emptyList()).map { it.id },
+            onChanged = { state.resumeTick++ })
+    }
+    }
+    actionItem?.let { item ->
+        ItemActionSheet(state, item, rootItems ?: emptyList(),
+            onDismiss = { actionItem = null },
+            onChanged = { state.resumeTick++ })
     }
     if (showSortSheet) {
         ModalBottomSheet(onDismissRequest = { showSortSheet = false }) {
@@ -1151,12 +1191,35 @@ fun RecycleBinScreen(state: AppState) {
 
     val list = entries
     val selectedEntries = list?.filter { it.id in selection } ?: emptyList()
+    var binAnchor by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = selection.isNotEmpty()) { selection = emptySet() }
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Recycle Bin",
             subtitle = list?.let {
                 "${it.size} item(s) · ${formatSize(it.sumOf { e -> e.size })} · auto-delete after 7 days"
             },
             onBack = state.goBack)
+        if (selection.isNotEmpty() && list != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { selection = emptySet() },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(FsIcons.Close, contentDescription = "Clear selection")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("${selection.size} selected", fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(formatSize(selectedEntries.sumOf { it.size }),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { selection = list.map { it.id }.toSet() },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(FsIcons.SelectAll, null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(5.dp)); Text("Select all")
+                }
+            }
+        }
         when {
             list == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -1185,7 +1248,12 @@ fun RecycleBinScreen(state: AppState) {
                                     else if (entry.id in selection) selection - entry.id
                                     else selection + entry.id
                             },
-                            onLongPress = { selection = selection + entry.id },
+                            onLongPress = {
+                                selection = if (selection.isEmpty() || binAnchor == null) {
+                                    binAnchor = entry.id; selection + entry.id
+                                } else selection + rangeSelectionIds(
+                                    list.map { it.id }, binAnchor, entry.id)
+                            },
                             onOverflow = { selection = setOf(entry.id) })
                         if (selection.isEmpty()) {
                             Row(Modifier.padding(start = 84.dp, bottom = 6.dp),

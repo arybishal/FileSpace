@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -81,7 +82,8 @@ object ArchiveEngine {
     /** Extract to a real folder. Returns files written. */
     fun extract(open: () -> InputStream?, destDir: File,
                 onProgress: (Int, Int) -> Unit = { _, _ -> },
-                isCancelled: () -> Boolean = { false }): Int {
+                isCancelled: () -> Boolean = { false },
+                onlyNames: Set<String>? = null): Int {
         val entries = listEntries(open)
         zipBombProblem(entries)?.let { throw ArchiveException(it) }
         destDir.mkdirs()
@@ -92,6 +94,10 @@ object ArchiveEngine {
             var index = 0
             while (e != null) {
                 if (isCancelled()) throw ArchiveException("Extract cancelled.")
+                if (onlyNames != null && e.name !in onlyNames &&
+                    onlyNames.none { e.name.startsWith(it.trimEnd('/') + "/") }) {
+                    index++; onProgress(index, entries.size); e = zip.nextEntry; continue
+                }
                 val target = safeZipTarget(destDir, e.name)
                     ?: throw ArchiveException(
                         "Blocked unsafe entry \"${e.name}\" — it points outside the extract folder (zip-slip protection). Nothing more was extracted.")
@@ -195,7 +201,7 @@ fun isZipItem(item: FsItem): Boolean =
     !item.isFolder && item.extension == "zip"
 
 /** Archive viewer: entries + Extract here / Extract to folder. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ArchiveScreen(state: AppState, item: FsItem) {
     val context = LocalContext.current
@@ -205,6 +211,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
     var progress by remember { mutableStateOf("") }
     var cancelled by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
+    val sel = rememberSelectionState()
 
     fun openStream(): InputStream? = if (item.id.startsWith("content://"))
         context.contentResolver.openInputStream(Uri.parse(item.id))
@@ -226,7 +233,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
             Environment.DIRECTORY_DOWNLOADS), base)
     }
 
-    fun runExtract(dest: File) {
+    fun runExtract(dest: File, only: Set<String>? = null) {
         busy = true; cancelled = false; progress = "Extracting…"
         state.scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -234,7 +241,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
                     ArchiveEngine.extract({ openStream() }, dest,
                         onProgress = { done, total ->
                             progress = "Extracting $done of $total…" },
-                        isCancelled = { cancelled })
+                        isCancelled = { cancelled }, onlyNames = only)
                 }
             }
             busy = false
@@ -274,12 +281,24 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 }
+                SelectionHeader(sel,
+                    list.filter { sel.isSelected(it.name) }
+                        .map { FsItem(it.name, it.name, it.isDir, it.size) },
+                    list.map { it.name })
                 LazyColumn(Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 16.dp)) {
                     items(list, key = { it.name }) { e ->
                         Row(Modifier.animateItem().fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { if (sel.active) sel.toggle(e.name) },
+                                onLongClick = {
+                                    sel.longPress(e.name, list.map { it.name }) })
                             .padding(horizontal = 20.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically) {
+                            if (sel.active) Checkbox(
+                                checked = sel.isSelected(e.name),
+                                onCheckedChange = { sel.toggle(e.name) },
+                                modifier = Modifier.size(48.dp))
                             Icon(if (e.isDir) FsIcons.Folder else FsIcons.Doc,
                                 contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
@@ -306,10 +325,14 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
         // Front actions, thumb reachable.
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { runExtract(defaultDest()) }, enabled = !busy && entries != null,
+            Button(onClick = {
+                runExtract(defaultDest(),
+                    if (sel.active) sel.ids else null)
+            }, enabled = !busy && entries != null,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                 Icon(FsIcons.ArchiveBox, contentDescription = null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp)); Text("Extract here")
+                Spacer(Modifier.width(6.dp))
+                Text(if (sel.active) "Extract ${sel.ids.size} selected" else "Extract here")
             }
             OutlinedButton(onClick = { showFolderDialog = true },
                 enabled = !busy && entries != null,

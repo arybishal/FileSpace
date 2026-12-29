@@ -58,6 +58,20 @@ class ArchiveTest {
         assertTrue(File(dest, "hello (1).txt").exists())
     }
 
+    @Test fun extractOnlySelectedEntries() {
+        val zipFile = File(tempDir(), "sel.zip")
+        ZipOutputStream(zipFile.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("a.txt")); zip.write("a".toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("b.txt")); zip.write("b".toByteArray()); zip.closeEntry()
+        }
+        val dest = tempDir()
+        val n = ArchiveEngine.extract({ zipFile.inputStream() }, dest,
+            onlyNames = setOf("b.txt"))
+        assertTrue(n == 1)
+        assertFalse(File(dest, "a.txt").exists())
+        assertTrue(File(dest, "b.txt").exists())
+    }
+
     @Test fun slipEntryExtractRefused() {
         val zipFile = File(tempDir(), "evil.zip")
         ZipOutputStream(zipFile.outputStream()).use { zip ->

@@ -3,6 +3,7 @@
 Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` verified · `[!]` blocked. Every PRODUCT.md feature ID appears here exactly once as a task; acceptance = PRODUCT.md summary plus the test column. Mock-verified never counts as live-verified (TESTING.md).
 
 ## Current state
+- **v0.3.3 (code 14, 2026-12-29):** system-wide multi-select parity (shared Selection.kt), OTG/USB Copy to/Move to destination picker, photo swipe from every entry, minimalist icon Option 1. Built+135 tests manual JUnitCore; phone launch unverified; parent publishes. QA `_qa-evidence/step-02-v033/README.md`.
 - **Phase:** Step 2 + Step 3 first milestone (WebDAV family) pulled
   into v0.1.2 at user request 2026-12-25. v0.1.2 fixes: access setup
   once at start + Browse card gone forever, Places overlap/clipping,

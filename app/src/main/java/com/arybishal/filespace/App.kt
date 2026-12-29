@@ -335,7 +335,11 @@ class AppState(
         } else if (isZipItem(item)) {
             openRoute(Route.Archive(item))
         } else {
-            openRoute(Route.Preview(item, siblings))
+            // Swipe pager must always contain the opened item, from
+            // every entry (Favorites/Recent history included).
+            val withItem = if (siblings.any { it.id == item.id }) siblings
+                else listOf(item) + siblings
+            openRoute(Route.Preview(item, withItem))
         }
     }
 }
@@ -950,6 +954,7 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
     var items by remember(category.key) { mutableStateOf(state.categoryCache[category.key]) }
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
+    val sel = rememberSelectionState()
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) {
         granted = hasMediaPermission(context)
@@ -963,6 +968,7 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
         ensureActive()
         state.categoryCache[category.key] = fresh; items = fresh
     }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar(category.label,
             subtitle = items?.let { "${it.size} items · from Android media index" },
@@ -985,19 +991,29 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
             list.isEmpty() -> EmptyState("Nothing here",
                 "No ${category.label.lowercase()} found in Android's media index.")
             else -> {
+                SelectionHeader(sel, list.filter { sel.isSelected(it.id) }, list.map { it.id })
                 val ls = state.listState("category:${category.key}")
                 TrackScrollAnchor(state, "category:${category.key}", ls, list.map { it.id })
                 LazyColumn(state = ls, modifier = Modifier.fillMaxSize()) {
                 items(list, key = { it.id }) { item ->
-                    FileListRow(item, selected = false, selectionMode = false,
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
-                        onTap = { state.openItem(item, list) },
-                        onLongPress = { actionItem = item },
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, list) },
+                        onLongPress = { sel.longPress(item.id, list.map { it.id }) },
                         onOverflow = { actionItem = item })
                 }
                 }
             }
         }
+    }
+    Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) {
+        SelectionActions(state, sel,
+            (items ?: emptyList()).filter { sel.isSelected(it.id) },
+            (items ?: emptyList()).map { it.id },
+            onChanged = { state.resumeTick++ })
+    }
     }
     actionItem?.let { item ->
         ItemActionSheet(state, item, items ?: emptyList(),
@@ -1008,33 +1024,47 @@ fun CategoryScreen(state: AppState, category: FileEngine.Category) {
 
 @Composable
 fun BookmarkListScreen(state: AppState) {
+    val sel = rememberSelectionState()
+    val favItems = state.bookmarks.map {
+        FsItem(it.itemId, it.label, it.isFolder, placeId = it.placeId) }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Bookmarks", onBack = state.goBack)
         if (state.bookmarks.isEmpty()) {
             EmptyState("No bookmarks", "Long-press any file or folder and choose Bookmark.")
         } else {
-            LazyColumn(state = state.listState("bookmarks"), modifier = Modifier.fillMaxSize()) {
-                items(state.bookmarks, key = { it.itemId }) { b ->
-                    SettingsRow(FsIcons.Bookmark, b.label, if (b.isFolder) "Folder" else "File",
-                        onClick = {
-                            state.openItem(FsItem(b.itemId, b.label, b.isFolder, placeId = b.placeId),
-                                emptyList())
-                        },
-                        trailing = {
-                            IconButton(onClick = {
-                                state.toggleBookmark(FsItem(b.itemId, b.label, b.isFolder, placeId = b.placeId))
-                            }, modifier = Modifier.size(48.dp)) {
-                                Icon(FsIcons.Close, contentDescription = "Remove bookmark")
-                            }
-                        })
+            SelectionHeader(sel, favItems.filter { sel.isSelected(it.id) },
+                favItems.map { it.id })
+            LazyColumn(state = state.listState("bookmarks"),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 96.dp)) {
+                items(favItems, key = { it.id }) { item ->
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
+                        compact = state.settings.compactRows,
+                        showThumb = state.settings.thumbnails,
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, favItems) },
+                        onLongPress = { sel.longPress(item.id, favItems.map { it.id }) },
+                        onOverflow = { sel.longPress(item.id, favItems.map { it.id }) })
                 }
             }
         }
+    }
+    Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) {
+        SelectionActions(state, sel, favItems.filter { sel.isSelected(it.id) },
+            favItems.map { it.id }, onChanged = { state.resumeTick++ })
+    }
     }
 }
 
 @Composable
 fun RecentListScreen(state: AppState) {
+    val sel = rememberSelectionState()
+    val recentItems = state.recents.map {
+        FsItem(it.itemId, it.name, it.isFolder, placeId = it.placeId,
+            modifiedAt = it.openedAt) }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Recent files", onBack = state.goBack,
             actions = {
@@ -1048,18 +1078,28 @@ fun RecentListScreen(state: AppState) {
         if (state.recents.isEmpty()) {
             EmptyState("No recents yet", "Files and folders you open will appear here.")
         } else {
-            LazyColumn(state = state.listState("recent-list"), modifier = Modifier.fillMaxSize()) {
-                items(state.recents, key = { it.itemId + it.openedAt }) { r ->
-                    SettingsRow(
-                        if (r.isFolder) FsIcons.Folder else FsIcons.forKind(kindOf(r.name, null, false)),
-                        r.name, formatDateTime(r.openedAt),
-                        onClick = {
-                            state.openItem(FsItem(r.itemId, r.name, r.isFolder, placeId = r.placeId),
-                                emptyList())
-                        })
+            SelectionHeader(sel, recentItems.filter { sel.isSelected(it.id) },
+                recentItems.map { it.id })
+            LazyColumn(state = state.listState("recent-list"),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 96.dp)) {
+                items(recentItems, key = { it.id }) { item ->
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
+                        compact = state.settings.compactRows,
+                        showThumb = state.settings.thumbnails,
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, recentItems) },
+                        onLongPress = { sel.longPress(item.id, recentItems.map { it.id }) },
+                        onOverflow = { sel.longPress(item.id, recentItems.map { it.id }) })
                 }
             }
         }
+    }
+    Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) {
+        SelectionActions(state, sel, recentItems.filter { sel.isSelected(it.id) },
+            recentItems.map { it.id }, onChanged = { state.resumeTick++ })
+    }
     }
 }
 
@@ -1074,6 +1114,8 @@ fun SearchScreen(state: AppState) {
     var truncated by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val sel = rememberSelectionState()
+    var actionItem by remember { mutableStateOf<FsItem?>(null) }
 
     fun runSearch() {
         job?.cancel()
@@ -1121,6 +1163,7 @@ fun SearchScreen(state: AppState) {
     // Leaving search cancels the scan for real.
     DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = state.goBack, modifier = Modifier.size(48.dp)) {
@@ -1201,18 +1244,26 @@ fun SearchScreen(state: AppState) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp))
                 }
+                item {
+                    SelectionHeader(sel,
+                        results!!.filter { sel.isSelected(it.id) },
+                        results!!.map { it.id })
+                }
                 items(results!!, key = { it.id }) { item ->
-                    FileListRow(item, selected = false, selectionMode = false,
+                    FileListRow(item, selected = sel.isSelected(item.id),
+                        selectionMode = sel.active,
                         compact = state.settings.compactRows, showThumb = state.settings.thumbnails,
                         locationLine = FileEngine.displayPath(item),
-                        onTap = { state.openItem(item, results!!) },
-                        onLongPress = {}, onOverflow = { state.openItem(item, results!!) })
+                        onTap = { if (sel.active) sel.toggle(item.id)
+                            else state.openItem(item, results!!) },
+                        onLongPress = { sel.longPress(item.id, results!!.map { it.id }) },
+                        onOverflow = { actionItem = item })
                 }
                 }
             }
         }
         // Thumb-zone clear/cancel, lifted above the keyboard.
-        Box(Modifier.imePadding()) {
+        if (!sel.active) Box(Modifier.imePadding()) {
             BottomActionBar(listOf(
                 BottomAction(FsIcons.Close, "Clear",
                     enabled = query.isNotEmpty() || results != null) {
@@ -1223,6 +1274,18 @@ fun SearchScreen(state: AppState) {
                 },
             ))
         }
+    }
+    Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) {
+        SelectionActions(state, sel,
+            (results ?: emptyList()).filter { sel.isSelected(it.id) },
+            (results ?: emptyList()).map { it.id },
+            onChanged = { state.resumeTick++ })
+    }
+    }
+    actionItem?.let { item ->
+        ItemActionSheet(state, item, results ?: emptyList(),
+            onDismiss = { actionItem = null },
+            onChanged = { state.resumeTick++ })
     }
 }
 

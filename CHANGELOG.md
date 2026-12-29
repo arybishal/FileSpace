@@ -2,6 +2,23 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-29 (v0.3.3, system-wide select + OTG + icon)
+- Multi-select everywhere via shared Selection.kt: Browse root,
+  Recent home/all/history, Favorites, Search, Categories, Storage
+  largest, Archive entries (extract selected), Cloud batch
+  download/delete; Bin/Clean up back-clear + range/select-all.
+  Header count/size + front Select all, bottom Share/Copy to/
+  Move to/Delete/More, consent-before-delete + bin.
+- OTG/USB: Add USB/OTG/SD place (SAF grant once), Copy to/Move to
+  destination picker (Internal folders/Download/places, subfolder
+  browse) both directions, progress/cancel/conflict, move =
+  copy-verify-delete. Removed device = honest unavailable.
+- Photo swipe: Favorites/history passed empty siblings (single
+  only) fixed; openItem guarantees item in pager.
+- Minimalist icon Option 1 (flat yellow folder on white): adaptive
+  fg/bg/monochrome + all-density PNGs + round, launch audit.
+  Code 14, same signing cert. Phone launch UNVERIFIED.
+
 ## 2026-12-27 (v0.3.2, Gallery file-manager parity)
 - Gallery Photos/Albums: long-press multi-select, range select
   (long-press second item), select all, album long-press selects
