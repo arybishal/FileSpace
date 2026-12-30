@@ -2,6 +2,35 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-30 (v0.4.2, PDF/doc fullscreen + editor redesign + Storage Manager + logo Option 3)
+- PDF compact glass control bar: page pill tap-jump, prev/next
+  38dp icons, - 100% + (tap % resets), fit width, fullscreen.
+  All document viewers (PDF/DOCX/XLSX/PPTX/CSV/RTF/HTML/TXT):
+  fullscreen reading hides top/bottom/system bars, tap exit +
+  Back exits, pinch zoom kept. Compact preview top bar (16sp
+  2-line title) + compact bottom action bar.
+- Photo editor professional redesign: dark-grey glass gradient
+  (not pure black), large photo pinch/double-tap zoom, hold
+  compare, undo/redo, one tool + one slider at a time with
+  value/reset, filter thumbnails, crop ratios/rotate/flip/
+  straighten, text/emoji/colour/size, hue/tint/fade/vignette/
+  grain, histogram, save copy/replace JPG/PNG/WebP + resize.
+- BG remover real offline plain-background flood-fill
+  (tolerance/feather, transparent PNG, white/black/colour/blur
+  replace), honestly not AI; ML Kit subject (~5MB Play
+  Services one-time) / U2Netp 4.57MB Apache-2.0 + ONNX runtime
+  not in mirror, noted in-app. Perspective/AI erase/upscale
+  honest unavailable.
+- Storage Manager: internal/SD/USB-OTG volumes used/free/total
+  bars, tap browse, app-label rename persisted (volume rename
+  not allowed by Android), external format strong confirm ->
+  system settings (no fake/internal format), eject guidance.
+- Logo Option 3 (two-tone yellow folder): adaptive vector,
+  monochrome, legacy PNGs all densities + round; launch audit
+  aapt2 verified, manifest/splash unchanged.
+- Tests 165 run / 2 skipped / 0 fail; same signing key;
+  phone launch UNVERIFIED; parent holds publish for user final.
+
 ## 2026-12-30 (v0.4.1, immersive viewer + document viewers)
 - Photo/video viewer 25-issue fix: full-bleed black (no white
   bands), compact glass top overlay, small counter/slideshow/info,

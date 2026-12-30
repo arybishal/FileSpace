@@ -23,8 +23,77 @@ sealed class ListResult {
     data class Error(val message: String) : ListResult()
 }
 
-data class VolumeInfo(val label: String, val path: String, val total: Long, val free: Long, val removable: Boolean) {
+/** Honest volume classification: SD vs USB-OTG is only claimed when
+ *  Android's description/path says so; otherwise [REMOVABLE]. */
+enum class VolumeKind { INTERNAL, SD_CARD, USB_OTG, REMOVABLE }
+
+data class VolumeInfo(
+    val label: String,               // custom app label if set, else system label
+    val path: String,                // "" when Android reports no mount path
+    val total: Long, val free: Long, val removable: Boolean,
+    val systemLabel: String = label,
+    val kind: VolumeKind = if (removable) VolumeKind.REMOVABLE else VolumeKind.INTERNAL,
+    val state: String = Environment.MEDIA_MOUNTED, // Environment.MEDIA_* value
+    val uuid: String? = null,
+    val isPrimary: Boolean = false,
+    val emulated: Boolean = false,
+) {
     val used: Long get() = (total - free).coerceAtLeast(0)
+    val mounted: Boolean get() = state == Environment.MEDIA_MOUNTED ||
+        state == Environment.MEDIA_MOUNTED_READ_ONLY
+    val readOnly: Boolean get() = state == Environment.MEDIA_MOUNTED_READ_ONLY
+    val browseable: Boolean get() = mounted && path.isNotBlank()
+    /** Stable identity for the persisted app label (survives remounts
+     *  at a different path when Android reports a UUID). */
+    val labelKey: String get() = uuid?.takeIf { it.isNotBlank() } ?: path
+    val kindLabel: String get() = when (kind) {
+        VolumeKind.INTERNAL -> "Internal storage"
+        VolumeKind.SD_CARD -> "SD card"
+        VolumeKind.USB_OTG -> "USB / OTG drive"
+        VolumeKind.REMOVABLE -> "Removable storage (SD / USB)"
+    }
+    val stateLabel: String get() = when (state) {
+        Environment.MEDIA_MOUNTED -> "Mounted"
+        Environment.MEDIA_MOUNTED_READ_ONLY -> "Mounted read-only"
+        Environment.MEDIA_UNMOUNTED -> "Not mounted"
+        Environment.MEDIA_REMOVED -> "Removed"
+        Environment.MEDIA_BAD_REMOVAL -> "Removed unsafely"
+        Environment.MEDIA_CHECKING -> "Checking…"
+        Environment.MEDIA_EJECTING -> "Ejecting…"
+        Environment.MEDIA_UNMOUNTABLE -> "Cannot be mounted"
+        Environment.MEDIA_NOFS -> "No supported file system"
+        Environment.MEDIA_SHARED -> "Shared with a computer"
+        else -> state.ifBlank { "Unknown state" }
+    }
+    fun toPlace(): Place = Place(
+        id = if (isPrimary) "internal" else "volume:$path",
+        label = label,
+        kind = if (kind == VolumeKind.INTERNAL) PlaceKind.INTERNAL else PlaceKind.VOLUME,
+        rootRef = path, removable = removable, available = browseable)
+}
+
+/**
+ * User-chosen display labels for volumes, persisted in private
+ * SharedPreferences. Android does not let apps rename a volume, so
+ * this is honestly an in-FileSpace label only — the card's real
+ * volume name (as other apps/computers see it) is unchanged.
+ */
+object VolumeLabels {
+    private const val PREFS = "filespace_volume_labels"
+    fun all(context: Context): Map<String, String> = runCatching {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+            .mapNotNull { (k, v) -> (v as? String)?.takeIf { it.isNotBlank() }?.let { k to it } }
+            .toMap()
+    }.getOrDefault(emptyMap())
+
+    /** Blank [label] clears the custom label (back to the system one). */
+    fun set(context: Context, volume: VolumeInfo, label: String) {
+        if (volume.labelKey.isBlank()) return
+        val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (label.isBlank()) edit.remove(volume.labelKey)
+        else edit.putString(volume.labelKey, label.trim().take(60))
+        edit.apply()
+    }
 }
 
 data class OpResult(val succeeded: Int, val failed: List<String>, val skipped: Int = 0,
@@ -47,41 +116,108 @@ object FileEngine {
     fun isAllFilesAccess(): Boolean =
         Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
 
+    /**
+     * All volumes Android reports — internal, SD and USB-OTG —
+     * including removable ones that are present but not mounted
+     * (total/free are then 0, never guessed from the empty mount
+     * point). Custom app labels ([VolumeLabels]) replace the system
+     * label in [VolumeInfo.label]; the system one stays available.
+     */
     fun volumes(context: Context): List<VolumeInfo> {
+        val custom = VolumeLabels.all(context)
         val out = mutableListOf<VolumeInfo>()
         try {
             val sm = context.getSystemService(Context.STORAGE_SERVICE) as StorageManager
+            // Pre-Android-11 StorageVolume has no directory; derive
+            // volume roots from the app-specific dirs instead
+            // (<root>/Android/data/<pkg>/files -> <root>).
+            val legacyRoots = if (Build.VERSION.SDK_INT >= 30) emptyList() else
+                runCatching {
+                    context.getExternalFilesDirs(null).filterNotNull().mapNotNull { dir ->
+                        val p = dir.absolutePath
+                        val marker = "/Android/data/"
+                        val idx = p.indexOf(marker)
+                        if (idx > 0) p.substring(0, idx) else null
+                    }.distinct()
+                }.getOrDefault(emptyList())
+            val legacyExternal = legacyRoots.filter {
+                it != internalRoot().absolutePath
+            }.toMutableList()
             for (v in sm.storageVolumes) {
-                val dir: File? = if (Build.VERSION.SDK_INT >= 30) v.directory else null
-                val path = dir?.absolutePath ?: continue
-                val stat = runCatching { StatFs(path) }.getOrNull() ?: continue
-                val total = stat.totalBytes; val free = stat.availableBytes
-                val label = v.getDescription(context) ?: if (v.isPrimary) "Internal storage" else "Removable storage"
-                out.add(VolumeInfo(label, path, total, free, v.isRemovable))
+                val path = when {
+                    Build.VERSION.SDK_INT >= 30 -> v.directory?.absolutePath ?: ""
+                    v.isPrimary -> internalRoot().absolutePath
+                    legacyExternal.isNotEmpty() -> legacyExternal.removeAt(0)
+                    else -> ""
+                }
+                val state = if (path.isBlank()) Environment.MEDIA_REMOVED
+                    else runCatching { Environment.getExternalStorageState(File(path)) }
+                        .getOrDefault(Environment.MEDIA_UNKNOWN)
+                val mounted = state == Environment.MEDIA_MOUNTED ||
+                    state == Environment.MEDIA_MOUNTED_READ_ONLY
+                // Only stat a mounted volume: StatFs on an unmounted
+                // mount point would report the underlying internal fs.
+                val stat = if (mounted && path.isNotBlank())
+                    runCatching { StatFs(path) }.getOrNull() else null
+                val systemLabel = v.getDescription(context)?.takeIf { it.isNotBlank() }
+                    ?: if (v.isPrimary) "Internal storage" else "Removable storage"
+                val uuid = runCatching { v.uuid }.getOrNull()?.takeIf { it.isNotBlank() }
+                val kind = classifyVolume(v.isPrimary, v.isEmulated, v.isRemovable,
+                    systemLabel, path)
+                val key = uuid ?: path
+                out.add(VolumeInfo(
+                    label = custom[key] ?: systemLabel,
+                    path = path,
+                    total = stat?.totalBytes ?: 0L,
+                    free = stat?.availableBytes ?: 0L,
+                    removable = v.isRemovable,
+                    systemLabel = systemLabel, kind = kind, state = state,
+                    uuid = uuid, isPrimary = v.isPrimary, emulated = v.isEmulated))
             }
         } catch (_: Exception) { }
-        if (out.isEmpty()) {
+        if (out.none { it.kind == VolumeKind.INTERNAL }) {
             val root = internalRoot()
             runCatching {
                 val stat = StatFs(root.absolutePath)
-                out.add(VolumeInfo("Internal storage", root.absolutePath, stat.totalBytes, stat.availableBytes, false))
+                val key = root.absolutePath
+                out.add(0, VolumeInfo(
+                    label = custom[key] ?: "Internal storage", path = key,
+                    total = stat.totalBytes, free = stat.availableBytes,
+                    removable = false, systemLabel = "Internal storage",
+                    kind = VolumeKind.INTERNAL,
+                    state = runCatching { Environment.getExternalStorageState(root) }
+                        .getOrDefault(Environment.MEDIA_MOUNTED),
+                    isPrimary = true, emulated = true))
             }
         }
-        return out
+        // Internal first, then mounted removable, then the rest.
+        return out.distinctBy { it.uuid ?: it.path.ifBlank { it.systemLabel } }
+            .sortedWith(compareBy(
+                { if (it.kind == VolumeKind.INTERNAL) 0 else 1 },
+                { if (it.mounted) 0 else 1 }))
+    }
+
+    /** SD vs USB-OTG only when Android's own description/path says
+     *  so; a bare UUID mount point could be either, so it stays
+     *  honestly generic ([VolumeKind.REMOVABLE]). */
+    private fun classifyVolume(primary: Boolean, emulated: Boolean,
+                               removable: Boolean, label: String,
+                               path: String): VolumeKind {
+        if (primary || emulated || !removable) return VolumeKind.INTERNAL
+        val text = (label + " " + path).lowercase(java.util.Locale.ROOT)
+        return when {
+            "usb" in text || "otg" in text -> VolumeKind.USB_OTG
+            "sdcard" in text || "sd card" in text || "microsd" in text ||
+                "micro sd" in text -> VolumeKind.SD_CARD
+            else -> VolumeKind.REMOVABLE
+        }
     }
 
     fun places(context: Context, safPlaces: List<Pair<String, String>>): List<Place> {
         val out = mutableListOf<Place>()
-        val vols = volumes(context)
-        vols.forEachIndexed { i, v ->
-            out.add(Place(
-                id = if (i == 0 && !v.removable) "internal" else "volume:${v.path}",
-                label = v.label,
-                kind = if (i == 0 && !v.removable) PlaceKind.INTERNAL else PlaceKind.VOLUME,
-                rootRef = v.path, removable = v.removable,
-                available = File(v.path).exists(),
-            ))
-        }
+        // Only mounted volumes are browsable places; unmounted /
+        // removed ones are shown in Storage Manager, not as places.
+        volumes(context).filter { it.browseable }.forEach { out.add(it.toPlace()) }
         safPlaces.forEach { (uri, label) ->
             out.add(Place("saf:$uri", label, PlaceKind.SAF, uri,
                 available = Saf.exists(context, Uri.parse(uri))))

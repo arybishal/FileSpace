@@ -299,7 +299,8 @@ fun parseDocument(name: String, bytes: ByteArray): ParsedDoc {
  *  match count + highlight. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun DocumentPreview(item: FsItem) {
+fun DocumentPreview(item: FsItem, fullscreen: Boolean = false,
+                    onToggleFullscreen: () -> Unit = {}) {
     val context = LocalContext.current
     var doc by remember(item.id) { mutableStateOf<ParsedDoc?>(null) }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
@@ -352,12 +353,13 @@ fun DocumentPreview(item: FsItem) {
                         leadingIcon = { Icon(FsIcons.Search, null) },
                         singleLine = true,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp))
-                    OutlinedButton(onClick = { zoom = (zoom - 0.2f).coerceAtLeast(0.6f) },
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("−") }
-                    Text("${(zoom * 100).toInt()}%",
-                        style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = { zoom = (zoom + 0.2f).coerceAtMost(3f) },
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("+") }
+                    ZoomControl(zoom, onZoom = { zoom = it },
+                        min = 0.6f, max = 3f, step = 0.2f)
+                    CompactGlassIconButton(
+                        if (fullscreen) FsIcons.FullscreenExit
+                        else FsIcons.Fullscreen,
+                        if (fullscreen) "Exit fullscreen" else "Fullscreen",
+                        onClick = onToggleFullscreen)
                 }
                 if (query.isNotBlank()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -437,20 +439,19 @@ fun DocumentPreview(item: FsItem) {
                             .navigationBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { section = (section - 1).coerceAtLeast(0) },
-                            enabled = section > 0,
-                            modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("Previous") }
+                        CompactGlassIconButton(FsIcons.ChevronL,
+                            "Previous section",
+                            onClick = { section = (section - 1).coerceAtLeast(0) },
+                            enabled = section > 0)
                         Text("${current.title} · ${section + 1} / ${d.sections.size}",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        TextButton(
+                        CompactGlassIconButton(FsIcons.ChevronR,
+                            "Next section",
                             onClick = { section = (section + 1)
                                 .coerceAtMost(d.sections.lastIndex) },
-                            enabled = section < d.sections.lastIndex,
-                            modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("Next") }
+                            enabled = section < d.sections.lastIndex)
                     }
                 }
             }

@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Minimalist icon Option 1 (user pick 2026-12-29): single flat
-     yellow folder on white, no arrow/detail. Inside adaptive safe
-     zone (26..82 of 108). -->
+<!-- Logo Option 3 (user pick 2026-12-30): two-tone yellow folder on white,
+     recreated from icon-options-v4 option 3. Folder x25..83 y30..78,
+     inside adaptive safe zone. Dark tab #EABB19, back #FFD24D, front #FEDE65. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFC93C"
-        android:pathData="M26,72 L26,46 Q26,40 32,40 L45,40 Q51,40 52.5,45.5 Q53.5,49 57,49 L76,49 Q82,49 82,55 L82,66 Q82,72 76,72 L32,72 Q26,72 26,66 Z" />
+    <path android:fillColor="#FFD24D"
+        android:pathData="M25,73 L25,35 Q25,30 30,30 L44,30 Q49.8,30 49.8,35 Q49.8,37.9 54,37.9 L79,37.9 Q83,37.9 83,41.9 L83,73 Q83,78 78,78 L30,78 Q25,78 25,73 Z" />
+    <path android:fillColor="#EABB19"
+        android:pathData="M25,45 L25,35 Q25,30 30,30 L44,30 Q49.8,30 49.8,35 Q49.8,45 44,45 L25,45 Z" />
+    <path android:fillColor="#FEDE65"
+        android:pathData="M30,40.2 L78,40.2 Q83,40.2 83,45.2 L83,73 Q83,78 78,78 L30,78 Q25,78 25,73 L25,45.2 Q25,40.2 30,40.2 Z" />
 </vector>

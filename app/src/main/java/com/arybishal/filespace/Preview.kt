@@ -718,7 +718,8 @@ private class PdfSession(val pfd: ParcelFileDescriptor, val renderer: PdfRendere
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun PdfPreview(item: FsItem) {
+fun PdfPreview(item: FsItem, fullscreen: Boolean = false,
+               onToggleFullscreen: () -> Unit = {}) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val density = LocalDensity.current
@@ -771,36 +772,48 @@ fun PdfPreview(item: FsItem) {
             error != null -> Text(error!!, modifier = Modifier.padding(24.dp),
                 style = MaterialTheme.typography.bodyMedium)
             s != null -> Column(Modifier.fillMaxSize()) {
-                // Front controls: page jump + zoom.
+                // Compact glass control bar (v0.4.2): page pill
+                // (tap = jump), prev/next icons, - 100% +, fit
+                // width, fullscreen. No huge ovals/plain text.
+                val currentPage = (listState.firstVisibleItemIndex + 1)
+                    .coerceIn(1, pageCount.coerceAtLeast(1))
                 Row(Modifier.fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { showJump = true },
-                        modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Page ${(listState.firstVisibleItemIndex + 1)
-                            .coerceAtMost(pageCount.coerceAtLeast(1))} / $pageCount")
-                    }
-                    TextButton(onClick = { scope.launch {
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .glassTint(RoundedCornerShape(18.dp),
+                            GlassTokens.PanelAlpha, shadow = 0.dp)
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("$currentPage / $pageCount", fontSize = 12.sp,
+                        maxLines = 1, softWrap = false,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest
+                                .copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .clickable { showJump = true }
+                            .padding(horizontal = 10.dp, vertical = 10.dp))
+                    CompactGlassIconButton(FsIcons.ChevronL, "Previous page",
+                        onClick = { scope.launch {
                             listState.animateScrollToItem(
-                                (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)) } },
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Prev") }
-                    TextButton(onClick = { scope.launch {
+                                (listState.firstVisibleItemIndex - 1)
+                                    .coerceAtLeast(0)) } },
+                        enabled = currentPage > 1)
+                    CompactGlassIconButton(FsIcons.ChevronR, "Next page",
+                        onClick = { scope.launch {
                             listState.animateScrollToItem(
                                 (listState.firstVisibleItemIndex + 1)
-                                    .coerceAtMost((pageCount - 1).coerceAtLeast(0))) } },
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Next") }
+                                    .coerceAtMost((pageCount - 1)
+                                        .coerceAtLeast(0))) } },
+                        enabled = currentPage < pageCount)
                     Spacer(Modifier.weight(1f))
-                    OutlinedButton(
-                        onClick = { zoom = (zoom - 0.25f).coerceAtLeast(0.5f) },
-                        enabled = zoom > 0.5f,
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("−") }
-                    Text("${(zoom * 100).toInt()}%",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 8.dp))
-                    OutlinedButton(
-                        onClick = { zoom = (zoom + 0.25f).coerceAtMost(2.5f) },
-                        enabled = zoom < 2.5f,
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("+") }
+                    ZoomControl(zoom, onZoom = { zoom = it })
+                    CompactGlassIconButton(FsIcons.FitWidth, "Fit width",
+                        onClick = { zoom = 1f })
+                    CompactGlassIconButton(
+                        if (fullscreen) FsIcons.FullscreenExit
+                        else FsIcons.Fullscreen,
+                        if (fullscreen) "Exit fullscreen" else "Fullscreen",
+                        onClick = onToggleFullscreen)
                 }
               LazyColumn(
                 state = listState,
@@ -813,7 +826,7 @@ fun PdfPreview(item: FsItem) {
                     var bmp by remember(index) { mutableStateOf<Bitmap?>(null) }
                     LaunchedEffect(index, widthPx, zoom) {
                         bmp = withContext(Dispatchers.IO) {
-                            s.render(index, (widthPx * zoom).toInt())
+                            s.render(index, ((widthPx - with(density) { 24.dp.roundToPx() }) * zoom).toInt().coerceAtLeast(1))
                         }
                     }
                     Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
@@ -888,7 +901,9 @@ fun PdfPreview(item: FsItem) {
 }
 
 @Composable
-fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
+fun TextPreview(item: FsItem, fullscreen: Boolean = false,
+                onToggleFullscreen: () -> Unit = {},
+                onSave: (String) -> Unit) {
     val context = LocalContext.current
     var text by remember(item.id) { mutableStateOf<String?>(null) }
     var original by remember(item.id) { mutableStateOf("") }
@@ -947,10 +962,12 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
                 else text!!.lowercase().split(textQuery.lowercase()).size - 1
             if (textQuery.isNotBlank()) Text("$matchCount",
                 style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = { textZoom = (textZoom - 0.2f).coerceAtLeast(0.6f) },
-                modifier = Modifier.heightIn(min = 48.dp)) { Text("−") }
-            OutlinedButton(onClick = { textZoom = (textZoom + 0.2f).coerceAtMost(3f) },
-                modifier = Modifier.heightIn(min = 48.dp)) { Text("+") }
+            ZoomControl(textZoom, onZoom = { textZoom = it },
+                min = 0.6f, max = 3f, step = 0.2f)
+            CompactGlassIconButton(
+                if (fullscreen) FsIcons.FullscreenExit else FsIcons.Fullscreen,
+                if (fullscreen) "Exit fullscreen" else "Fullscreen",
+                onClick = onToggleFullscreen)
         }
         // Encoding choice: reloads the file in that charset.
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),

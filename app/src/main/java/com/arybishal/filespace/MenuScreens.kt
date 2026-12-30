@@ -1,8 +1,14 @@
 package com.arybishal.filespace
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.provider.Settings
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Eject
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -686,58 +692,129 @@ private fun rememberStorageScan(state: AppState): ScanState {
 
 // ---------------- Storage ----------------
 
+/** Open Android's own storage settings (the only place a volume can
+ *  really be formatted/ejected — apps get no such API). Falls back
+ *  through the documented intents; returns false if none resolve. */
+private fun openSystemStorageSettings(context: Context, removable: Boolean): Boolean {
+    val actions = if (removable) listOf(
+        Settings.ACTION_MEMORY_CARD_SETTINGS,
+        Settings.ACTION_INTERNAL_STORAGE_SETTINGS,
+        Settings.ACTION_SETTINGS,
+    ) else listOf(
+        Settings.ACTION_INTERNAL_STORAGE_SETTINGS,
+        Settings.ACTION_SETTINGS,
+    )
+    for (action in actions) {
+        val ok = runCatching {
+            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (ok) return true
+    }
+    return false
+}
+
 @Composable
 fun StorageScreen(state: AppState) {
     val context = LocalContext.current
     var volumes by remember { mutableStateOf<List<VolumeInfo>>(emptyList()) }
+    var volumesLoaded by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var renameTarget by remember { mutableStateOf<VolumeInfo?>(null) }
+    var ejectTarget by remember { mutableStateOf<VolumeInfo?>(null) }
+    var formatTarget by remember { mutableStateOf<VolumeInfo?>(null) }
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var binBytes by remember { mutableStateOf<Long?>(null) }
     val scan = rememberStorageScan(state)
     val animate = rememberAnimationsEnabled()
     val sel = rememberSelectionState()
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
-    LaunchedEffect(Unit) {
+    // Reload on first show, on every foreground resume (returning
+    // from system Settings after format/eject), and on manual /
+    // broadcast refresh below.
+    LaunchedEffect(state.resumeTick, refreshTick) {
         withContext(Dispatchers.IO) {
             volumes = FileEngine.volumes(context)
+            volumesLoaded = true
             cacheBytes = FileEngine.cacheSize(context)
             binBytes = Trash.totalSize(context)
+        }
+    }
+    // SD/USB inserted, ejected or removed while this screen is open.
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) { refreshTick++ }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_MEDIA_MOUNTED)
+            addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+            addAction(Intent.ACTION_MEDIA_EJECT)
+            addAction(Intent.ACTION_MEDIA_REMOVED)
+            addAction(Intent.ACTION_MEDIA_BAD_REMOVAL)
+            addAction(Intent.ACTION_MEDIA_CHECKING)
+            addAction(Intent.ACTION_MEDIA_NOFS)
+            addDataScheme("file")
+        }
+        runCatching { context.registerReceiver(receiver, filter) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    fun browse(v: VolumeInfo) {
+        if (v.browseable) {
+            state.openRoute(Route.Browser(v.toPlace(), v.path, v.label))
+        } else {
+            state.snackbar("${v.label} is ${v.stateLabel.lowercase()} — " +
+                "mount it in Android Settings → Storage first")
         }
     }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Storage", onBack = state.goBack,
             actions = {
-                IconButton(onClick = { scan.runAgain() }, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.Refresh, contentDescription = "Rescan storage")
+                IconButton(onClick = { refreshTick++; scan.runAgain() },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(FsIcons.Refresh, contentDescription = "Refresh volumes and rescan storage")
                 }
             })
         LazyColumn(state = state.listState("storage"), modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(volumes) { v ->
-                val usedFrac = if (v.total > 0) v.used.toFloat() / v.total else 0f
-                val animatedFrac by animateFloatAsState(
-                    targetValue = usedFrac,
-                    animationSpec = tween(if (animate) 700 else 0),
-                    label = "storageBar")
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
-                        GlassTokens.CardAlpha, LocalGlassConfig.current.enabled)))) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(v.label + if (v.removable) " · removable" else "",
-                            style = MaterialTheme.typography.titleMedium)
-                        Text("${formatSize(v.used)} used · ${formatSize(v.free)} free · " +
-                            "${formatSize(v.total)} total",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(12.dp))
-                        SegmentedBar(listOf(
-                            animatedFrac to FtpBlue,
-                            (1f - animatedFrac).coerceAtLeast(0f) to
-                                MaterialTheme.colorScheme.surfaceVariant,
-                        ))
+            item { SectionHeader("Storage manager") }
+            if (!volumesLoaded) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text("Reading volumes…", style = MaterialTheme.typography.bodyMedium)
                     }
+                }
+            } else if (volumes.isEmpty()) {
+                item {
+                    SettingsRow(FsIcons.Storage, "No volumes reported",
+                        "Android reported no storage volumes. Check Android " +
+                            "Settings → Storage, then refresh.",
+                        onClick = {
+                            if (!openSystemStorageSettings(context, removable = false))
+                                state.snackbar("Could not open system storage settings")
+                        })
+                }
+            }
+            items(volumes, key = { it.labelKey.ifBlank { it.systemLabel } }) { v ->
+                VolumeCard(v, animate,
+                    onBrowse = { browse(v) },
+                    onRename = { renameTarget = v },
+                    onEject = { ejectTarget = v },
+                    onFormat = { formatTarget = v },
+                    onSystemSettings = {
+                        if (!openSystemStorageSettings(context, v.removable))
+                            state.snackbar("Could not open system storage settings")
+                    })
+            }
+            if (volumesLoaded && volumes.none { it.removable }) {
+                item {
+                    Text("No SD card or USB-OTG drive connected. Insert one " +
+                        "and it will appear here automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
                 }
             }
             if (volumes.any { it.removable }) {
@@ -863,12 +940,325 @@ fun StorageScreen(state: AppState) {
             onChanged = { scan.runAgain() })
     }
     }
+    renameTarget?.let { v ->
+        VolumeRenameDialog(v,
+            onDismiss = { renameTarget = null },
+            onSave = { label ->
+                VolumeLabels.set(context, v, label)
+                renameTarget = null
+                refreshTick++
+                state.refreshPlaces()
+                state.snackbar(if (label.isBlank())
+                    "Label reset to \"${v.systemLabel}\""
+                    else "Label saved in FileSpace: \"$label\"")
+            })
+    }
+    ejectTarget?.let { v ->
+        VolumeEjectDialog(v,
+            onDismiss = { ejectTarget = null },
+            onOpenSettings = {
+                ejectTarget = null
+                if (!openSystemStorageSettings(context, removable = true))
+                    state.snackbar("Could not open system storage settings — " +
+                        "open Android Settings → Storage manually")
+            })
+    }
+    formatTarget?.let { v ->
+        // External volumes only — never offered for internal storage.
+        if (v.removable && v.kind != VolumeKind.INTERNAL) {
+            VolumeFormatDialog(v,
+                onDismiss = { formatTarget = null },
+                onOpenSettings = {
+                    formatTarget = null
+                    if (!openSystemStorageSettings(context, removable = true))
+                        state.snackbar("Could not open system storage settings — " +
+                            "open Android Settings → Storage manually")
+                })
+        }
+    }
     actionItem?.let { item ->
         ItemActionSheet(state, item,
             (scan.result?.largestFiles ?: emptyList()).map { it.toFsItem() },
             onDismiss = { actionItem = null },
             onChanged = { scan.runAgain() })
     }
+}
+
+
+/** Compact glass volume card: tap to browse, front action icons
+ *  (Browse / Rename / Eject / Format) — no hidden overflow menu. */
+@Composable
+private fun VolumeCard(
+    v: VolumeInfo, animate: Boolean,
+    onBrowse: () -> Unit, onRename: () -> Unit,
+    onEject: () -> Unit, onFormat: () -> Unit, onSystemSettings: () -> Unit,
+) {
+    val usedFrac = if (v.total > 0) v.used.toFloat() / v.total else 0f
+    val animatedFrac by animateFloatAsState(
+        targetValue = usedFrac,
+        animationSpec = tween(if (animate) 700 else 0),
+        label = "storageBar")
+    val barColor = when {
+        !v.mounted -> MaterialTheme.colorScheme.outline
+        usedFrac >= 0.95f -> MaterialTheme.colorScheme.error
+        usedFrac >= 0.85f -> Color(0xFFE08A00)
+        else -> FtpBlue
+    }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+            .clickable { onBrowse() },
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
+                alpha = glassTintAlpha(
+                    GlassTokens.CardAlpha, LocalGlassConfig.current.enabled)))) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    when (v.kind) {
+                        VolumeKind.INTERNAL -> FsIcons.Phone
+                        VolumeKind.SD_CARD -> FsIcons.SdCard
+                        VolumeKind.USB_OTG -> FsIcons.Usb
+                        VolumeKind.REMOVABLE -> FsIcons.Storage
+                    },
+                    contentDescription = null,
+                    tint = if (v.mounted) FtpBlue
+                           else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(v.label, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        v.kindLabel + " · " + v.stateLabel +
+                            if (v.label != v.systemLabel)
+                                " · system name \"${v.systemLabel}\"" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (v.mounted)
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.error,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (v.mounted && v.total > 0) {
+                    Text("${(usedFrac * 100).toInt()}%",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = barColor)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SegmentedBar(listOf(
+                animatedFrac to barColor,
+                (1f - animatedFrac).coerceAtLeast(0f) to
+                    MaterialTheme.colorScheme.surfaceVariant,
+            ))
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (v.mounted && v.total > 0)
+                    "${formatSize(v.used)} used · ${formatSize(v.free)} free · " +
+                        "${formatSize(v.total)} total"
+                else if (v.mounted) "Size not reported by Android"
+                else "Not mounted — size unavailable until Android mounts it",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val detail = listOfNotNull(
+                v.path.takeIf { it.isNotBlank() },
+                v.uuid?.let { "UUID $it" },
+            ).joinToString(" · ")
+            if (detail.isNotEmpty()) {
+                Text(detail, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (v.kind == VolumeKind.INTERNAL) {
+                Text("Internal storage cannot be formatted or ejected. " +
+                    "Erasing the phone is a factory reset in system Settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly) {
+                VolumeAction(FsIcons.FolderOpen, "Browse", enabled = v.browseable,
+                    onClick = onBrowse)
+                VolumeAction(FsIcons.Edit, "Rename", enabled = true, onClick = onRename)
+                if (v.removable && v.kind != VolumeKind.INTERNAL) {
+                    VolumeAction(Icons.Rounded.Eject, "Eject", enabled = true,
+                        onClick = onEject)
+                    VolumeAction(FsIcons.Warning, "Format", enabled = true,
+                        tint = MaterialTheme.colorScheme.error, onClick = onFormat)
+                } else {
+                    VolumeAction(FsIcons.Settings, "Settings", enabled = true,
+                        onClick = onSystemSettings)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VolumeAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+    enabled: Boolean, tint: Color? = null, onClick: () -> Unit,
+) {
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .heightIn(min = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = label,
+            tint = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                tint != null -> tint
+                else -> MaterialTheme.colorScheme.onSurface
+            },
+            modifier = Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+    }
+}
+
+/** Rename = FileSpace-only display label (persisted). Android gives
+ *  apps no way to rename the volume itself; say so plainly. */
+@Composable
+private fun VolumeRenameDialog(
+    v: VolumeInfo, onDismiss: () -> Unit, onSave: (String) -> Unit,
+) {
+    var text by remember(v.labelKey) {
+        mutableStateOf(if (v.label != v.systemLabel) v.label else "")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename in FileSpace") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it.take(60) },
+                    label = { Text("Label shown in FileSpace") },
+                    placeholder = { Text(v.systemLabel) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Text("Android does not let apps rename a storage volume, " +
+                    "so this changes only the label inside FileSpace. " +
+                    "Other apps and computers will still see " +
+                    "\"${v.systemLabel}\". Leave blank to use the system name.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(text.trim()) },
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("Save label") }
+        },
+        dismissButton = {
+            Row {
+                if (v.label != v.systemLabel) {
+                    TextButton(onClick = { onSave("") }) { Text("Reset") }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+/** Safely-eject guidance. Apps cannot eject a volume themselves;
+ *  the real Eject control lives in system Settings / notification. */
+@Composable
+private fun VolumeEjectDialog(
+    v: VolumeInfo, onDismiss: () -> Unit, onOpenSettings: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Safely eject ${v.label}?") },
+        text = {
+            Text("FileSpace cannot eject a drive itself — Android " +
+                "reserves that for system Settings.\n\n" +
+                "1. Wait for any copy/move using this drive to finish.\n" +
+                "2. Open system storage settings below, tap this drive, " +
+                "then Eject (or use Eject in the drive's notification).\n" +
+                "3. Wait until Android says it is safe, then unplug / " +
+                "remove it.\n\n" +
+                "Pulling it out while files are being written can " +
+                "corrupt them.",
+                style = MaterialTheme.typography.bodyMedium)
+        },
+        confirmButton = {
+            Button(onClick = onOpenSettings,
+                modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Open system storage settings")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+/**
+ * Format guard for EXTERNAL volumes only: type-to-confirm plus an
+ * erase acknowledgement, then hand off to system Settings — the
+ * only place Android actually formats. FileSpace never formats
+ * (and never pretends to), and internal storage never reaches here.
+ */
+@Composable
+private fun VolumeFormatDialog(
+    v: VolumeInfo, onDismiss: () -> Unit, onOpenSettings: () -> Unit,
+) {
+    var typed by remember(v.labelKey) { mutableStateOf("") }
+    var acknowledged by remember(v.labelKey) { mutableStateOf(false) }
+    val ready = typed.trim() == "FORMAT" && acknowledged
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Format ${v.label}?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Formatting erases EVERYTHING on this " +
+                    "${v.kindLabel.lowercase()} (${formatSize(v.total)}" +
+                    (v.uuid?.let { ", UUID $it" } ?: "") + "). " +
+                    "Photos, videos and documents on it will be gone " +
+                    "and cannot be recovered by FileSpace. Back up " +
+                    "anything you need first.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.height(10.dp))
+                Text("FileSpace cannot format a drive itself — Android " +
+                    "only allows that in system Settings. After you " +
+                    "confirm below, system storage settings will open; " +
+                    "tap this drive, then Format / Erase, and confirm " +
+                    "there. Nothing is erased until you confirm in " +
+                    "system Settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = acknowledged,
+                        onCheckedChange = { acknowledged = it })
+                    Text("I understand everything on ${v.label} will be erased",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.clickable { acknowledged = !acknowledged })
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = typed, onValueChange = { typed = it },
+                    label = { Text("Type FORMAT to continue") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(onClick = onOpenSettings, enabled = ready,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError),
+                modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Open system settings to format")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 // ---------------- Clean up ----------------

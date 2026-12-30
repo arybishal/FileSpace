@@ -15,7 +15,12 @@ import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
@@ -77,6 +82,21 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Recycling
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Compare
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.PhotoFilter
+import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.RotateLeft
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -143,6 +163,11 @@ object FsIcons {
     val Play: ImageVector = Icons.Rounded.PlayArrow
     val Pause: ImageVector = Icons.Rounded.Pause
     val ChevronR: ImageVector = Icons.Rounded.ChevronRight
+    val ChevronL: ImageVector = Icons.Rounded.ChevronLeft
+    val Minus: ImageVector = Icons.Rounded.Remove
+    val FitWidth: ImageVector = Icons.Rounded.FitScreen
+    val Fullscreen: ImageVector = Icons.Rounded.Fullscreen
+    val FullscreenExit: ImageVector = Icons.Rounded.FullscreenExit
     val SdCard: ImageVector = Icons.Rounded.SdCard
     val Usb: ImageVector = Icons.Rounded.Usb
     val Phone: ImageVector = Icons.Rounded.Smartphone
@@ -170,6 +195,23 @@ object FsIcons {
     val Recycling: ImageVector = Icons.Rounded.Recycling
 
     val ArrowDropDown: ImageVector = Icons.Rounded.ArrowDropDown
+
+    // Photo editor (v0.4.2)
+    val Undo: ImageVector = Icons.Rounded.Undo
+    val Redo: ImageVector = Icons.Rounded.Redo
+    val Crop: ImageVector = Icons.Rounded.Crop
+    val RotateLeft: ImageVector = Icons.Rounded.RotateLeft
+    val RotateRight: ImageVector = Icons.Rounded.RotateRight
+    val Flip: ImageVector = Icons.Rounded.Flip
+    val TextFields: ImageVector = Icons.Rounded.TextFields
+    val AutoFix: ImageVector = Icons.Rounded.AutoFixHigh
+    val PhotoFilter: ImageVector = Icons.Rounded.PhotoFilter
+    val Reset: ImageVector = Icons.Rounded.RestartAlt
+    val Save: ImageVector = Icons.Rounded.Save
+    val Straighten: ImageVector = Icons.Rounded.Straighten
+    val Emoji: ImageVector = Icons.Rounded.EmojiEmotions
+    val AspectRatio: ImageVector = Icons.Rounded.AspectRatio
+    val Compare: ImageVector = Icons.Rounded.Compare
 
     fun forKind(kind: FileKind): ImageVector = when (kind) {
         FileKind.FOLDER -> Folder

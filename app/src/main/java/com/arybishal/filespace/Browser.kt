@@ -1239,6 +1239,50 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     // every bottom action acts on this one.
     var current by remember(item.id) { mutableStateOf(item) }
     var chromeVisible by remember(item.id) { mutableStateOf(true) }
+    // Document fullscreen reading (v0.4.2): hides top bar,
+    // bottom action bar and system bars; tap exit / Back exits.
+    var docFullscreen by remember(item.id) { mutableStateOf(false) }
+    val docKind = current.kind in setOf(FileKind.PDF, FileKind.DOCUMENT,
+        FileKind.SPREADSHEET, FileKind.PRESENTATION, FileKind.TEXT,
+        FileKind.CODE)
+    BackHandler(enabled = docFullscreen) { docFullscreen = false }
+    DisposableEffect(docFullscreen) {
+        val activity = generateSequence(context as? android.content.ContextWrapper) {
+            it.baseContext as? android.content.ContextWrapper
+        }.firstNotNullOfOrNull { it as? android.app.Activity }
+            ?: context as? android.app.Activity
+        val window = activity?.window
+        if (window != null) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val controller = window.insetsController
+                if (docFullscreen) {
+                    controller?.hide(android.view.WindowInsets.Type.systemBars())
+                    controller?.systemBarsBehavior =
+                        android.view.WindowInsetsController
+                            .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    controller?.show(android.view.WindowInsets.Type.systemBars())
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = if (docFullscreen)
+                    (android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+                     android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                     android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+                else android.view.View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
+        onDispose {
+            if (window != null && Build.VERSION.SDK_INT >= 30) {
+                window.insetsController?.show(
+                    android.view.WindowInsets.Type.systemBars())
+            } else if (window != null) {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility =
+                    android.view.View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
+    }
     var localSiblings by remember(item.id) { mutableStateOf(siblings) }
     val mediaPattern = current.kind == FileKind.IMAGE ||
         (current.kind == FileKind.VIDEO && mediaItems(localSiblings).size > 1)
@@ -1271,19 +1315,36 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     Column(Modifier.fillMaxSize().background(
             if (mediaPattern) Color.Black else MaterialTheme.colorScheme.background)
         .recordGlassContent(previewBackdrop)
-        .padding(bottom = if (mediaPattern) 0.dp else 92.dp)) {
-        if (mediaPattern) {
-            // Top overlay is a sibling below (over the photo).
+        .padding(bottom = if (mediaPattern || docFullscreen) 0.dp else 84.dp)) {
+        if (mediaPattern || docFullscreen) {
+            // Media: top overlay sibling below. Doc fullscreen:
+            // chrome hidden, floating tap-exit sibling below.
         } else {
-            PushedTopBar(current.name,
-                subtitle = "${formatSize(current.size)} · ${formatDate(current.modifiedAt)}",
-                onBack = state.goBack,
-                actions = {
-                    IconButton(onClick = { showActions = true },
-                        modifier = Modifier.size(48.dp)) {
-                        Icon(FsIcons.More, contentDescription = "More actions")
-                    }
-                })
+            // Compact preview top bar (v0.4.2): smaller title
+            // (2 lines, less truncation), 38dp glass buttons.
+            Row(Modifier.fillMaxWidth().statusBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactGlassIconButton(FsIcons.Back, "Back",
+                    onClick = state.goBack)
+                Column(Modifier.weight(1f)) {
+                    Text(current.name, fontSize = 16.sp, lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface)
+                    Text("${formatSize(current.size)} · " +
+                        formatDate(current.modifiedAt),
+                        fontSize = 11.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (docKind) CompactGlassIconButton(
+                    FsIcons.Fullscreen, "Fullscreen reading",
+                    onClick = { docFullscreen = true })
+                CompactGlassIconButton(FsIcons.More, "More actions",
+                    onClick = { showActions = true })
+            }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (current.kind) {
@@ -1293,13 +1354,14 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                     if (shown.id != current.id) current = shown
                 }
                 FileKind.DOCUMENT, FileKind.SPREADSHEET,
-                FileKind.PRESENTATION -> DocumentPreview(current)
+                FileKind.PRESENTATION -> DocumentPreview(current, docFullscreen) { docFullscreen = !docFullscreen }
                 FileKind.AUDIO -> MediaPreview(current)
-                FileKind.PDF -> PdfPreview(current)
+                FileKind.PDF -> PdfPreview(current, docFullscreen) { docFullscreen = !docFullscreen }
                 FileKind.TEXT, FileKind.CODE ->
                     if (current.extension in setOf("html", "htm", "csv", "rtf"))
-                        DocumentPreview(current)
-                    else TextPreview(current) { newText ->
+                        DocumentPreview(current, docFullscreen) { docFullscreen = !docFullscreen }
+                    else TextPreview(current, docFullscreen,
+                        onToggleFullscreen = { docFullscreen = !docFullscreen }) { newText ->
                         val targetItem = current
                         state.scope.launch {
                             val ok = withContext(Dispatchers.IO) {
@@ -1388,7 +1450,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
         )
     }
     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-        if (!mediaPattern) {
+        if (!mediaPattern && !docFullscreen) {
             // Audio/PDF/text/unknown: front actions on first open.
             BottomActionBar(backdrop = previewBackdrop, actions = listOf(
                 BottomAction(FsIcons.Info, "Info") { showProperties = true },
@@ -1404,6 +1466,14 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                     confirmDelete = true
                 },
             ))
+        }
+    }
+    if (docFullscreen) {
+        // Tap-to-exit floating glass button (also Back exits).
+        Box(Modifier.align(Alignment.BottomEnd)
+                .padding(bottom = 14.dp, end = 12.dp)) {
+            CompactGlassIconButton(FsIcons.FullscreenExit,
+                "Exit fullscreen", onClick = { docFullscreen = false })
         }
     }
     // More popup anchored bottom-right above More (reference):

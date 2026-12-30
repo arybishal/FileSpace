@@ -436,7 +436,7 @@ fun BottomActionBar(actions: List<BottomAction>, leadingText: String? = null,
                     else -> MaterialTheme.colorScheme.onSurface
                 }
                 Column(
-                    Modifier.weight(1f).heightIn(min = 56.dp)
+                    Modifier.weight(1f).heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(20.dp))
                         .clickable(enabled = action.enabled) {
                             if (action.destructive) haptics.performHapticFeedback(
@@ -449,14 +449,57 @@ fun BottomActionBar(actions: List<BottomAction>, leadingText: String? = null,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Icon(action.icon, contentDescription = null, tint = tint,
-                        modifier = Modifier.size(23.dp))
+                        modifier = Modifier.size(21.dp))
                     Spacer(Modifier.height(2.dp))
-                    Text(action.label, fontSize = 11.sp, lineHeight = 13.sp,
+                    Text(action.label, fontSize = 10.sp, lineHeight = 12.sp,
                         color = tint, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                 }
             }
         }
+    }
+}
+
+/** Compact 38dp glass icon button for viewer control bars
+ *  (v0.4.2): replaces huge oval/text buttons. */
+@Composable
+fun CompactGlassIconButton(
+    icon: ImageVector, description: String, onClick: () -> Unit,
+    modifier: Modifier = Modifier, enabled: Boolean = true,
+    size: androidx.compose.ui.unit.Dp = 38.dp,
+) {
+    val tint = MaterialTheme.colorScheme.onSurface
+        .copy(alpha = if (enabled) 1f else 0.35f)
+    Box(modifier.size(size)
+        .glassTint(RoundedCornerShape(12.dp), GlassTokens.ChipAlpha, shadow = 0.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .clickable(enabled = enabled, onClick = onClick)
+        .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, tint = tint,
+            modifier = Modifier.size(19.dp))
+    }
+}
+
+/** Compact − 100% + zoom cluster; tap % resets to 100%. */
+@Composable
+fun ZoomControl(zoom: Float, onZoom: (Float) -> Unit,
+                min: Float = 0.5f, max: Float = 2.5f, step: Float = 0.25f) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        CompactGlassIconButton(FsIcons.Minus, "Zoom out",
+            onClick = { onZoom((zoom - step).coerceAtLeast(min)) },
+            enabled = zoom > min, size = 34.dp)
+        Text("${(zoom * 100).toInt()}%", fontSize = 12.sp, maxLines = 1,
+            softWrap = false, color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.widthIn(min = 40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onZoom(1f) }
+                .padding(horizontal = 2.dp, vertical = 8.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        CompactGlassIconButton(FsIcons.Plus, "Zoom in",
+            onClick = { onZoom((zoom + step).coerceAtMost(max)) },
+            enabled = zoom < max, size = 34.dp)
     }
 }
 
