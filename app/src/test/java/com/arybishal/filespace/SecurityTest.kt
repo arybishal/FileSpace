@@ -211,7 +211,8 @@ class SecurityTest {
 
     @Test fun fileProviderPathsNarrowed() {
         val paths = resXml("file_paths.xml")
-        assertFalse(paths.contains("<cache-path"))
+        assertTrue(paths.contains("<cache-path name=\"shared\" path=\"shared/\" />"))
+        assertFalse(paths.contains("<cache-path name=\"cache\" path=\".\""))
         assertFalse(paths.contains("""<files-path name="files" path="." />"""))
         assertFalse(paths.contains("""<external-files-path name="external_files" path="." />"""))
         assertTrue(paths.contains("""path="updates/" />"""))

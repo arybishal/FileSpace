@@ -21,6 +21,8 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -1236,6 +1238,7 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     // The item actually shown (image pager page / after rename);
     // every bottom action acts on this one.
     var current by remember(item.id) { mutableStateOf(item) }
+    var chromeVisible by remember(item.id) { mutableStateOf(true) }
     var localSiblings by remember(item.id) { mutableStateOf(siblings) }
     val mediaPattern = current.kind == FileKind.IMAGE ||
         (current.kind == FileKind.VIDEO && mediaItems(localSiblings).size > 1)
@@ -1260,43 +1263,17 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
         )
     } else {
     val previewBackdrop = rememberGlassBackdrop()
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+    // Immersive media viewer (v0.4.1): full-bleed black, no white
+    // bands; compact glass top overlay + bottom action bar,
+    // tap photo/video toggles chrome. Swipe only, no chevrons.
+    Box(Modifier.fillMaxSize().background(
+        if (mediaPattern) Color.Black else MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(
+            if (mediaPattern) Color.Black else MaterialTheme.colorScheme.background)
         .recordGlassContent(previewBackdrop)
-        .padding(bottom = 92.dp)) {
+        .padding(bottom = if (mediaPattern) 0.dp else 92.dp)) {
         if (mediaPattern) {
-            // Reference layout exactly: back top-left, centred
-            // date with grey time under it, no filename crowding.
-            val stamp = current.addedAt ?: current.modifiedAt
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = state.goBack, modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.Back, contentDescription = "Back",
-                        modifier = Modifier.size(26.dp))
-                }
-                Column(Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        stamp?.let {
-                            java.text.SimpleDateFormat("MMM d, yyyy",
-                                java.util.Locale.getDefault()).format(java.util.Date(it))
-                        } ?: current.name,
-                        style = MaterialTheme.typography.titleLarge, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                    stamp?.let {
-                        Text(
-                            java.text.SimpleDateFormat("HH:mm",
-                                java.util.Locale.getDefault()).format(java.util.Date(it)),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                IconButton(onClick = { showActions = true },
-                    modifier = Modifier.size(48.dp)) {
-                    Icon(FsIcons.More, contentDescription = "More actions",
-                        modifier = Modifier.size(24.dp))
-                }
-            }
+            // Top overlay is a sibling below (over the photo).
         } else {
             PushedTopBar(current.name,
                 subtitle = "${formatSize(current.size)} · ${formatDate(current.modifiedAt)}",
@@ -1310,13 +1287,19 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (current.kind) {
-                FileKind.IMAGE, FileKind.VIDEO -> ImagePreview(current, localSiblings) { shown ->
+                FileKind.IMAGE, FileKind.VIDEO -> ImagePreview(current, localSiblings,
+                    chromeVisible = chromeVisible,
+                    onToggleChrome = { chromeVisible = !chromeVisible }) { shown ->
                     if (shown.id != current.id) current = shown
                 }
+                FileKind.DOCUMENT, FileKind.SPREADSHEET,
+                FileKind.PRESENTATION -> DocumentPreview(current)
                 FileKind.AUDIO -> MediaPreview(current)
                 FileKind.PDF -> PdfPreview(current)
-                FileKind.TEXT, FileKind.CODE, FileKind.SPREADSHEET ->
-                    TextPreview(current) { newText ->
+                FileKind.TEXT, FileKind.CODE ->
+                    if (current.extension in setOf("html", "htm", "csv", "rtf"))
+                        DocumentPreview(current)
+                    else TextPreview(current) { newText ->
                         val targetItem = current
                         state.scope.launch {
                             val ok = withContext(Dispatchers.IO) {
@@ -1356,12 +1339,37 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             }
         }
     }
-    if (mediaPattern) {
-        // Right vertical rail (user design 2026-12-30): Edit /
-        // Share / Delete / Favorite, thumb reach, above the bottom
-        // navigation, clear of the page counter. Bottom action bar
-        // removed here to avoid duplication; video seek stays.
-        MediaActionRail(
+    if (mediaPattern && chromeVisible) {
+        // Compact top overlay: back, small date/time, ⋮ glass.
+        val stamp = current.addedAt ?: current.modifiedAt
+        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            ViewerGlassIconButton(FsIcons.Back, "Back", onClick = state.goBack)
+            Column(Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    stamp?.let {
+                        java.text.SimpleDateFormat("MMM d, yyyy",
+                            java.util.Locale.getDefault()).format(java.util.Date(it))
+                    } ?: current.name,
+                    fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    color = Color.White, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                stamp?.let {
+                    Text(
+                        java.text.SimpleDateFormat("HH:mm",
+                            java.util.Locale.getDefault()).format(java.util.Date(it)),
+                        fontSize = 11.sp, color = Color.White.copy(alpha = 0.75f))
+                }
+            }
+            ViewerGlassIconButton(FsIcons.More, "More actions",
+                onClick = { showActions = true })
+        }
+        // Bottom glass action bar (user final design): Edit /
+        // Share / Delete / Favorite / More above bottom nav.
+        MediaBottomActionBar(
             isFavorite = state.isBookmarked(current),
             onEdit = {
                 if (current.kind == FileKind.IMAGE) showEditor = true
@@ -1373,9 +1381,10 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             },
             onDelete = { confirmDelete = true },
             onToggleFavorite = { state.toggleBookmark(current) },
-            modifier = Modifier.align(Alignment.BottomEnd)
+            onMore = { showActions = true },
+            modifier = Modifier.align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(end = 10.dp, bottom = 104.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {

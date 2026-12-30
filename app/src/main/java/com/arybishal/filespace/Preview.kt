@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -53,22 +54,49 @@ import java.io.File
 fun mediaItems(siblings: List<FsItem>): List<FsItem> =
     siblings.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO }
 
+
+/** Small dark-glass icon button for the immersive viewer chrome
+ *  (v0.4.1): 38dp, translucent black, white icon — readable over
+ *  any photo, never the huge white circles of v0.4.0. */
+@Composable
+fun ViewerGlassIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String, onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.size(38.dp)
+        .background(Color.Black.copy(alpha = 0.38f),
+            androidx.compose.foundation.shape.CircleShape)
+        .border(1.dp, Color.White.copy(alpha = 0.18f),
+            androidx.compose.foundation.shape.CircleShape)
+        .clip(androidx.compose.foundation.shape.CircleShape)
+        .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = description, tint = Color.White,
+            modifier = Modifier.size(19.dp))
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ImagePreview(item: FsItem, siblings: List<FsItem>,
+                 chromeVisible: Boolean = true,
+                 onToggleChrome: () -> Unit = {},
                  onCurrentChanged: (FsItem) -> Unit = {}) {
     // Gallery swipe (v0.2.1): photo+video pager in folder order.
     val media = remember(siblings) { mediaItems(siblings) }
     val start = media.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
     var showExif by remember { mutableStateOf(false) }
     if (media.size <= 1) {
-        Box(Modifier.fillMaxSize()) {
-            if (item.kind == FileKind.VIDEO) MediaPreview(item) else ZoomableImage(item)
-            if (item.kind == FileKind.IMAGE) {
-                GlassIconButton(FsIcons.Info, "Photo details (EXIF)",
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (item.kind == FileKind.VIDEO) MediaPreview(item)
+            else ZoomableImage(item, onTap = onToggleChrome)
+            if (item.kind == FileKind.IMAGE && chromeVisible) {
+                ViewerGlassIconButton(FsIcons.Info, "Photo details (EXIF)",
                     onClick = { showExif = true },
                     modifier = Modifier.align(Alignment.TopEnd)
-                        .padding(top = 8.dp, end = 8.dp))
+                        .statusBarsPadding()
+                        .padding(top = 56.dp, end = 10.dp))
             }
         }
         if (showExif) ExifDialog(item, onDismiss = { showExif = false })
@@ -97,7 +125,7 @@ fun ImagePreview(item: FsItem, siblings: List<FsItem>,
             media.getOrNull(page)?.let(onCurrentChanged)
         }
     }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(),
             // Zoomed photo pans; unzoomed swipes to next media.
             userScrollEnabled = !zoomed,
@@ -110,44 +138,38 @@ fun ImagePreview(item: FsItem, siblings: List<FsItem>,
                 // (Gallery video fix, v0.3.5).
                 PagerVideoPage(pageItem,
                     isCurrent = page == pager.currentPage &&
-                        !pager.isScrollInProgress)
+                        !pager.isScrollInProgress,
+                    chromeVisible = chromeVisible,
+                    onToggleChrome = onToggleChrome)
             } else {
-                ZoomableImage(pageItem) { scale -> zoomed = scale > 1f }
+                ZoomableImage(pageItem, onTap = onToggleChrome) { scale -> zoomed = scale > 1f }
             }
         }
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
-        if (pager.currentPage > 0) {
-            GlassIconButton(FsIcons.Back, "Previous",
-                onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
-                modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp))
-        }
-        if (pager.currentPage < media.lastIndex) {
-            GlassIconButton(FsIcons.ChevronR, "Next",
-                onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp))
-        }
-        Text("${pager.currentPage + 1} / ${media.size}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
-        // Front controls: slideshow toggle + EXIF for the shown photo.
-        Row(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassIconButton(
-                if (slideshow) FsIcons.Pause else FsIcons.Play,
-                if (slideshow) "Stop slideshow" else "Start slideshow (3s)",
-                onClick = { slideshow = !slideshow })
-            if (media.getOrNull(pager.currentPage)?.kind == FileKind.IMAGE) {
-                GlassIconButton(FsIcons.Info, "Photo details (EXIF)",
-                    onClick = { showExif = true })
+        // Compact chrome only (v0.4.1): no side chevrons (swipe
+        // only), small counter pill + small slideshow/info glass
+        // icons under the top overlay; tap photo toggles chrome.
+        if (chromeVisible) {
+            Surface(shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.38f),
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .statusBarsPadding().padding(top = 60.dp)) {
+                Text("${pager.currentPage + 1} / ${media.size}" +
+                    if (slideshow) " · Slideshow 3s" else "",
+                    fontSize = 11.sp, color = Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
             }
-        }
-        if (slideshow) {
-            Text("Slideshow · 3s",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.TopStart)
-                    .padding(top = 8.dp, start = 12.dp))
+            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding()
+                    .padding(top = 54.dp, end = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ViewerGlassIconButton(
+                    if (slideshow) FsIcons.Pause else FsIcons.Play,
+                    if (slideshow) "Stop slideshow" else "Start slideshow (3s)",
+                    onClick = { slideshow = !slideshow })
+                if (media.getOrNull(pager.currentPage)?.kind == FileKind.IMAGE) {
+                    ViewerGlassIconButton(FsIcons.Info, "Photo details (EXIF)",
+                        onClick = { showExif = true })
+                }
+            }
         }
     }
     if (showExif) {
@@ -186,52 +208,58 @@ private fun BoxScope.ResumedChip(resumedAtMs: Int?) {
     }
 }
 
-/** Right-side vertical action rail (user design 2026-12-30,
- *  TikTok/Instagram style): Edit, Share, Delete, Favorite with
- *  labels, Liquid Glass kit v3 tint, thumb reach. Replaces the
- *  bottom action bar in the media viewer (no duplication). */
+/** Compact bottom glass action bar (user final design
+ *  2026-12-30, replaces the right rail): Edit, Share, Delete,
+ *  Favorite, More above the bottom navigation / safe area.
+ *  Dark translucent glass (kit v3 SurfaceAlpha over #121212),
+ *  white icons, consistent colours, small labels. */
 @Composable
-fun MediaActionRail(
+fun MediaBottomActionBar(
     isFavorite: Boolean,
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier.glassTint(RoundedCornerShape(26.dp), GlassTokens.PanelAlpha)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+    Row(
+        modifier.fillMaxWidth()
+            .background(Color(0xFF121212).copy(alpha = GlassTokens.SurfaceAlpha),
+                RoundedCornerShape(24.dp))
+            .border(1.dp, Color.White.copy(alpha = GlassTokens.BorderAlphaDark),
+                RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        @Composable fun railItem(
+        @Composable fun barItem(
             icon: androidx.compose.ui.graphics.vector.ImageVector,
-            label: String, tint: Color? = null, onClick: () -> Unit,
+            label: String, tint: Color = Color.White, onClick: () -> Unit,
         ) {
             Column(
-                Modifier.widthIn(min = 52.dp).heightIn(min = 52.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(18.dp))
                     .clickable(onClick = onClick)
-                    .padding(vertical = 5.dp, horizontal = 4.dp),
+                    .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(icon, contentDescription = label,
-                    tint = tint ?: MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(23.dp))
+                Icon(icon, contentDescription = label, tint = tint,
+                    modifier = Modifier.size(21.dp))
                 Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false,
-                    color = MaterialTheme.colorScheme.onSurface)
+                    color = Color.White)
             }
         }
-        railItem(FsIcons.EditNote, "Edit", onClick = onEdit)
-        railItem(FsIcons.Share, "Share", onClick = onShare)
-        railItem(FsIcons.Trash, "Delete",
-            tint = MaterialTheme.colorScheme.error, onClick = onDelete)
-        railItem(
+        barItem(FsIcons.Edit, "Edit", onClick = onEdit)
+        barItem(FsIcons.Share, "Share", onClick = onShare)
+        barItem(FsIcons.Trash, "Delete", onClick = onDelete)
+        barItem(
             if (isFavorite) FsIcons.Heart else FsIcons.HeartBorder,
             "Favorite",
-            tint = if (isFavorite) Color(0xFFE8322A) else null,
+            tint = if (isFavorite) Color(0xFFFF6B61) else Color.White,
             onClick = onToggleFavorite)
+        barItem(FsIcons.More, "More", onClick = onMore)
     }
 }
 
@@ -240,7 +268,9 @@ fun MediaActionRail(
  *  MediaController — it consumed horizontal swipes). Neighbour
  *  page: thumbnail + play badge only, nothing plays off-screen. */
 @Composable
-private fun PagerVideoPage(item: FsItem, isCurrent: Boolean) {
+private fun PagerVideoPage(item: FsItem, isCurrent: Boolean,
+                           chromeVisible: Boolean = true,
+                           onToggleChrome: () -> Unit = {}) {
     val context = LocalContext.current
     if (!isCurrent) {
         Box(Modifier.fillMaxSize().background(Color.Black),
@@ -333,33 +363,41 @@ private fun PagerVideoPage(item: FsItem, isCurrent: Boolean) {
         // Tap layer above the VideoView; tap detector cancels on
         // drag so the pager still receives horizontal swipes.
         Box(Modifier.fillMaxSize().pointerInput(item.id) {
-            detectTapGestures(onTap = {
-                val v = viewRef ?: return@detectTapGestures
-                if (v.isPlaying) { v.pause(); playing = false }
-                else { v.start(); playing = true }
-            })
+            detectTapGestures(onTap = { onToggleChrome() })
         })
         if (!playing && error == null) {
             Surface(shape = androidx.compose.foundation.shape.CircleShape,
-                color = Color.Black.copy(alpha = 0.45f)) {
+                color = Color.Black.copy(alpha = 0.45f),
+                modifier = Modifier.clickable {
+                    viewRef?.start(); playing = true }) {
                 Icon(FsIcons.Play, contentDescription = "Play",
                     tint = Color.White,
-                    modifier = Modifier.padding(14.dp).size(40.dp))
+                    modifier = Modifier.padding(12.dp).size(32.dp))
             }
         }
         error?.let { ErrorBanner(it) }
         SubtitleOverlay(cues, positionMs, subsOn)
         ResumedChip(resumedAtMs)
-        if (cues.isNotEmpty()) {
+        if (cues.isNotEmpty() && chromeVisible) {
             FilterChip(selected = subsOn, onClick = { subsOn = !subsOn },
                 label = { Text("CC", maxLines = 1, softWrap = false) },
                 modifier = Modifier.align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 76.dp))
+                    .padding(end = 14.dp, bottom = 176.dp))
         }
-        // Seek stays at the bottom, clear of the right rail.
-        Column(Modifier.align(Alignment.BottomStart)
-                .fillMaxWidth().padding(start = 14.dp, end = 84.dp, bottom = 8.dp)) {
-            Row {
+        // Seek above the bottom action bar; tap video toggles chrome.
+        if (chromeVisible) Column(Modifier.align(Alignment.BottomStart)
+                .fillMaxWidth().navigationBarsPadding()
+                .padding(start = 14.dp, end = 14.dp, bottom = 92.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ViewerGlassIconButton(
+                    if (playing) FsIcons.Pause else FsIcons.Play,
+                    if (playing) "Pause" else "Play",
+                    onClick = {
+                        val v = viewRef ?: return@ViewerGlassIconButton
+                        if (v.isPlaying) { v.pause(); playing = false }
+                        else { v.start(); playing = true }
+                    })
+                Spacer(Modifier.width(10.dp))
                 Text(formatClock(positionMs), color = Color.White,
                     fontSize = 11.sp, modifier = Modifier.weight(1f))
                 Text(formatClock(durationMs), color = Color.White, fontSize = 11.sp)
@@ -381,7 +419,8 @@ private fun PagerVideoPage(item: FsItem, isCurrent: Boolean) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
+private fun ZoomableImage(item: FsItem, onTap: () -> Unit = {},
+                          onZoomChanged: (Float) -> Unit = {}) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val density = LocalDensity.current
@@ -427,7 +466,7 @@ private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
     }
     var gifFailed by remember(item.id) { mutableStateOf(false) }
     val isGif = item.extension == "gif" || item.mimeType == "image/gif"
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+    Box(Modifier.fillMaxSize().background(Color.Black),
         contentAlignment = Alignment.Center) {
         val bmp = bitmap
         when {
@@ -438,7 +477,7 @@ private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
                         translationX = offset.x, translationY = offset.y)
                     .transformable(state, canPan = { scale > 1f })
                     .pointerInput(item.id) {
-                        detectTapGestures(onDoubleTap = {
+                        detectTapGestures(onTap = { onTap() }, onDoubleTap = {
                             if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
                             onZoomChanged(scale)
                         })
@@ -452,7 +491,7 @@ private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
                         translationX = offset.x, translationY = offset.y)
                     .transformable(state, canPan = { scale > 1f })
                     .pointerInput(item.id) {
-                        detectTapGestures(onDoubleTap = {
+                        detectTapGestures(onTap = { onTap() }, onDoubleTap = {
                             if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
                             onZoomChanged(scale)
                         })
@@ -460,7 +499,7 @@ private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
                 contentScale = ContentScale.Fit,
             )
             failed -> Text("This image could not be decoded. Try Open in another app.",
-                color = MaterialTheme.colorScheme.onBackground,
+                color = Color.White,
                 modifier = Modifier.padding(24.dp))
             else -> CircularProgressIndicator()
         }
@@ -677,6 +716,7 @@ private class PdfSession(val pfd: ParcelFileDescriptor, val renderer: PdfRendere
     } }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun PdfPreview(item: FsItem) {
     val context = LocalContext.current
@@ -740,6 +780,15 @@ fun PdfPreview(item: FsItem) {
                         Text("Page ${(listState.firstVisibleItemIndex + 1)
                             .coerceAtMost(pageCount.coerceAtLeast(1))} / $pageCount")
                     }
+                    TextButton(onClick = { scope.launch {
+                            listState.animateScrollToItem(
+                                (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)) } },
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Prev") }
+                    TextButton(onClick = { scope.launch {
+                            listState.animateScrollToItem(
+                                (listState.firstVisibleItemIndex + 1)
+                                    .coerceAtMost((pageCount - 1).coerceAtLeast(0))) } },
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Next") }
                     Spacer(Modifier.weight(1f))
                     OutlinedButton(
                         onClick = { zoom = (zoom - 0.25f).coerceAtLeast(0.5f) },
@@ -771,9 +820,25 @@ fun PdfPreview(item: FsItem) {
                         shadowElevation = 2.dp) {
                         val b = bmp
                         if (b != null && !b.isRecycled) {
+                            var pageScale by remember(index) { mutableStateOf(1f) }
+                            var pageOffset by remember(index) {
+                                mutableStateOf(Offset.Zero) }
+                            val pageTransform = rememberTransformableState {
+                                    zoomChange, pan, _ ->
+                                pageScale = (pageScale * zoomChange)
+                                    .coerceIn(1f, 4f)
+                                pageOffset = if (pageScale > 1f)
+                                    pageOffset + pan else Offset.Zero
+                            }
                             Image(b.asImageBitmap(),
                                 contentDescription = "PDF page ${index + 1} of $pageCount",
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth()
+                                    .graphicsLayer(scaleX = pageScale,
+                                        scaleY = pageScale,
+                                        translationX = pageOffset.x,
+                                        translationY = pageOffset.y)
+                                    .transformable(pageTransform,
+                                        canPan = { pageScale > 1f }),
                                 contentScale = ContentScale.FillWidth)
                         } else {
                             Box(Modifier.fillMaxWidth().height(220.dp),
@@ -784,7 +849,7 @@ fun PdfPreview(item: FsItem) {
                     }
                 }
                 item {
-                    Text("$pageCount page(s) · rendered as you scroll",
+                    Text("$pageCount page(s) · pinch a page to zoom · text search is not available for PDF in this viewer",
                         modifier = Modifier.padding(8.dp),
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -829,6 +894,8 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
     var original by remember(item.id) { mutableStateOf("") }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
     var encoding by remember(item.id) { mutableStateOf("UTF-8") }
+    var textZoom by remember(item.id) { mutableStateOf(1f) }
+    var textQuery by remember(item.id) { mutableStateOf("") }
     var pendingEncoding by remember(item.id) { mutableStateOf<String?>(null) }
     var showDiscard by remember(item.id) { mutableStateOf(false) }
     var allowBack by remember(item.id) { mutableStateOf(false) }
@@ -868,6 +935,23 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }
+        // Search (match count) + text zoom front controls.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = textQuery,
+                onValueChange = { textQuery = it },
+                placeholder = { Text("Search") }, singleLine = true,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+            val matchCount = if (textQuery.isBlank() || text == null) 0
+                else text!!.lowercase().split(textQuery.lowercase()).size - 1
+            if (textQuery.isNotBlank()) Text("$matchCount",
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = { textZoom = (textZoom - 0.2f).coerceAtLeast(0.6f) },
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("−") }
+            OutlinedButton(onClick = { textZoom = (textZoom + 0.2f).coerceAtMost(3f) },
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("+") }
+        }
         // Encoding choice: reloads the file in that charset.
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -897,7 +981,7 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
                     value = text!!, onValueChange = { text = it },
                     readOnly = readOnly,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(12.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp * textZoom),
                 )
                 if (!readOnly) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1080,28 +1164,28 @@ fun VideoPreview(
         }
     }
 
-    Box(Modifier.fillMaxSize()
-        .background(MaterialTheme.colorScheme.background)) {
-    Column(Modifier.fillMaxSize()
-        .background(MaterialTheme.colorScheme.background)) {
-        // Top: back left, more + rotate right.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+    var chromeVisible by remember(item.id) { mutableStateOf(true) }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        // Compact top overlay row on black (v0.4.1).
+        if (chromeVisible) Row(Modifier.fillMaxWidth().statusBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            GlassIconButton(FsIcons.Back, "Back", onClick = onBack)
+            ViewerGlassIconButton(FsIcons.Back, "Back", onClick = onBack)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 val stamp = item.addedAt ?: item.modifiedAt
                 Text(stamp?.let {
-                    java.text.SimpleDateFormat("MMMM d, yyyy",
+                    java.text.SimpleDateFormat("MMM d, yyyy",
                         java.util.Locale.getDefault()).format(java.util.Date(it))
-                } ?: item.name, fontSize = 14.sp,
+                } ?: item.name, fontSize = 13.sp, color = Color.White,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(formatClock(durationMs), fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = Color.White.copy(alpha = 0.75f))
             }
-            GlassIconButton(FsIcons.More, "More actions",
+            ViewerGlassIconButton(FsIcons.More, "More actions",
                 onClick = { showMore = true })
-            GlassIconButton(FsIcons.Rotate, "Rotate screen", onClick = {
+            ViewerGlassIconButton(FsIcons.Rotate, "Rotate screen", onClick = {
                 val activity = context as? android.app.Activity
                 runCatching {
                     activity?.requestedOrientation =
@@ -1117,11 +1201,7 @@ fun VideoPreview(
         // Video fills the middle; tap toggles play/pause.
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)
             .pointerInput(item.id) {
-                detectTapGestures(onTap = {
-                    val v = viewRef ?: return@detectTapGestures
-                    if (v.isPlaying) { v.pause(); playing = false }
-                    else { v.start(); playing = true }
-                })
+                detectTapGestures(onTap = { chromeVisible = !chromeVisible })
             }, contentAlignment = Alignment.Center) {
             AndroidView(
                 factory = { ctx ->
@@ -1161,28 +1241,30 @@ fun VideoPreview(
             )
             if (!playing && error == null) {
                 Surface(shape = androidx.compose.foundation.shape.CircleShape,
-                    color = Color.Black.copy(alpha = 0.45f)) {
+                    color = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.clickable {
+                        viewRef?.start(); playing = true }) {
                     Icon(FsIcons.Play, contentDescription = "Play",
                         tint = Color.White,
-                        modifier = Modifier.padding(14.dp).size(40.dp))
+                        modifier = Modifier.padding(12.dp).size(32.dp))
                 }
             }
             SubtitleOverlay(cues, positionMs, subsOn)
             error?.let { ErrorBanner(it) }
         }
         // Time + filmstrip scrubber (drag/tap to seek).
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
+        if (chromeVisible) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp)) {
             Text(formatClock(positionMs),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color.White.copy(alpha = 0.85f),
                 modifier = Modifier.weight(1f))
             Text(formatClock(durationMs),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = Color.White.copy(alpha = 0.85f))
         }
         val fraction = if (durationMs > 0)
             (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-        if (frames.isNotEmpty()) {
+        if (chromeVisible && frames.isNotEmpty()) {
             var stripWidthPx by remember { mutableStateOf(1f) }
             fun seekToFraction(f: Float) {
                 if (durationMs > 0) {
@@ -1219,7 +1301,7 @@ fun VideoPreview(
                         (stripWidthPx * fraction).toDp() })
                     .background(MaterialTheme.colorScheme.primary))
             }
-        } else {
+        } else if (chromeVisible) {
             Slider(
                 value = fraction,
                 onValueChange = { f ->
@@ -1238,7 +1320,7 @@ fun VideoPreview(
             }
         }
         // Reference bottom: play left, volume right.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        if (chromeVisible) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = {
                 val v = viewRef ?: return@IconButton
@@ -1246,7 +1328,7 @@ fun VideoPreview(
                 else { v.start(); playing = true }
             }, modifier = Modifier.size(44.dp)) {
                 Icon(if (playing) FsIcons.Pause else FsIcons.Play,
-                    contentDescription = if (playing) "Pause" else "Play",
+                    contentDescription = if (playing) "Pause" else "Play", tint = Color.White,
                     modifier = Modifier.size(24.dp))
             }
             Spacer(Modifier.weight(1f))
@@ -1255,23 +1337,24 @@ fun VideoPreview(
                 playerRef?.let { applyPlayerSettings(it) }
             }, modifier = Modifier.size(44.dp)) {
                 Icon(if (muted) FsIcons.VolumeOff else FsIcons.Volume,
-                    contentDescription = if (muted) "Unmute" else "Mute",
+                    contentDescription = if (muted) "Unmute" else "Mute", tint = Color.White,
                     modifier = Modifier.size(22.dp))
             }
         }
-        Spacer(Modifier.navigationBarsPadding().height(64.dp))
+        Spacer(Modifier.navigationBarsPadding().height(84.dp))
     }
-    // Right vertical rail (user design 2026-12-30), same as photo
-    // viewer; seek/filmstrip/play/volume above stay untouched.
-    MediaActionRail(
+    // Bottom glass action bar (user final design), same as photo
+    // viewer; seek/filmstrip/play/volume above it.
+    if (chromeVisible) MediaBottomActionBar(
         isFavorite = isFavorite,
         onEdit = { showEditor = true },
         onShare = onSend,
         onDelete = onDelete,
         onToggleFavorite = onToggleFavorite,
-        modifier = Modifier.align(Alignment.BottomEnd)
+        onMore = { showMore = true },
+        modifier = Modifier.align(Alignment.BottomCenter)
             .navigationBarsPadding()
-            .padding(end = 10.dp, bottom = 190.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     )
     }
     if (showEditor) {

@@ -14,6 +14,7 @@ Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` ver
   Phone unverified; GitHub push/release pending user approval
   (v0.3.4 push approval expired twice, remote still v0.3.3).
 - **v0.3.4 (code 15, 2026-12-29):** Movies 16-error list redesign, explicit Select + selectMode, photo swipe gesture fix + chevrons, Play Protect guidance. QA `_qa-evidence/step-02-v034/README.md`. Phone unverified; parent publishes.
+- **v0.4.1 (code 18, 2026-12-30):** immersive viewer (black full-bleed, bottom glass bar, no chevrons, tap chrome) + document viewers (own OOXML parser DOCX/XLSX/PPTX, CSV/RTF/HTML, PDF pinch/page nav; legacy OLE honest unsupported). 165 tests, same cert, phone UNVERIFIED, parent publishes. APPFULLTEST-v0.4.1.md.
 - **v0.3.3 (code 14, 2026-12-29):** system-wide multi-select parity (shared Selection.kt), OTG/USB Copy to/Move to destination picker, photo swipe from every entry, minimalist icon Option 1. Built+135 tests manual JUnitCore; phone launch unverified; parent publishes. QA `_qa-evidence/step-02-v033/README.md`.
 - **Phase:** Step 2 + Step 3 first milestone (WebDAV family) pulled
   into v0.1.2 at user request 2026-12-25. v0.1.2 fixes: access setup

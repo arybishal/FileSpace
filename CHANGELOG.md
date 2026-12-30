@@ -2,6 +2,20 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-30 (v0.4.1, immersive viewer + document viewers)
+- Photo/video viewer 25-issue fix: full-bleed black (no white
+  bands), compact glass top overlay, small counter/slideshow/info,
+  side chevrons removed (swipe only), right rail replaced by
+  bottom glass bar Edit/Share/Delete/Favorite/More, tap toggles
+  chrome, video seek above the bar.
+- In-app document viewers: DOCX/XLSX/PPTX (own OOXML ZIP+XML
+  parser, no library in offline mirror), CSV/RTF/HTML/TXT/MD,
+  pinch-zoom, sheet/slide navigation, search highlight; PDF
+  prev/next/jump + per-page pinch zoom; legacy DOC/XLS/PPT
+  honest unsupported (Open with route).
+- Tests 165 run / 2 skipped / 0 fail; same signing key;
+  phone launch UNVERIFIED.
+
 ## 2026-12-30 (v0.4.0, master checklist big update)
 - Selection: invert, rotation-saveable, batch rename (pattern/preview/
   collision check), hide/unhide with warning, undo-delete snackbar.
