@@ -703,6 +703,7 @@ object FileEngine {
         context: Context, items: List<FsItem>,
         onProgress: (OpProgress) -> Unit = {},
         isCancelled: () -> Boolean = { false },
+        isPaused: () -> Boolean = { OpPause.paused },
         onItemStart: (FsItem) -> Unit = {},
         onItemResult: (OpItemResult) -> Unit = {},
     ): OpResult {
@@ -730,9 +731,9 @@ object FileEngine {
                         OpItemResult(item.name, OpItemStatus.SUCCEEDED)
                     } else OpItemResult(item.name, OpItemStatus.FAILED, "the provider refused to delete it")
                 } else {
-                    val outcome = deleteTreeCancellable(File(item.id), isCancelled) { freed ->
-                        doneBytes = base + freed; emit(item.name)
-                    }
+                    val outcome = deleteTreeCancellable(File(item.id), isCancelled,
+                        { freed -> doneBytes = base + freed; emit(item.name) },
+                        isPaused)
                     MediaScan.scan(context, item.id)
                     when {
                         outcome.deleted -> OpItemResult(item.name, OpItemStatus.SUCCEEDED)
@@ -831,6 +832,7 @@ object FileEngine {
         isCancelled: () -> Boolean = { false },
         onItemStart: (FsItem) -> Unit = {},
         onItemResult: (OpItemResult) -> Unit = {},
+        isPaused: () -> Boolean = { OpPause.paused },
     ): OpResult {
         var ok = 0; var skipped = 0
         val failed = mutableListOf<String>()
@@ -922,7 +924,8 @@ object FileEngine {
                     }
                 }
                 if (dest.isFat32() && exceedsFat32Limit(p.largest)) {
-                    val reason = "larger than the 4 GB FAT32 limit of the destination"
+                    val reason = fat32Problem(p.largest, dest.fsType())
+                        ?: "larger than the 4 GB FAT32 limit of the destination"
                     failed.add("${item.name} ($reason)")
                     record(OpItemResult(item.name, OpItemStatus.FAILED, reason))
                     itemsDone++; continue
@@ -954,7 +957,7 @@ object FileEngine {
                 val (outcome, movedViaRename) = copyOne(
                     context, item, dest, targetName, replace, move && p.renameMove,
                     onBytes = { n -> doneBytes = baseBytes + n; emit(item.name) },
-                    isCancelled = isCancelled,
+                    isCancelled = isCancelled, isPaused = isPaused,
                 )
                 outcome.leftoverNote?.let { notes.add("${item.name}: $it") }
                 if (!outcome.ok) {
@@ -1041,6 +1044,7 @@ object FileEngine {
         context: Context, item: FsItem, dest: Dest, targetName: String,
         replace: Boolean, renameMove: Boolean,
         onBytes: (Long) -> Unit, isCancelled: () -> Boolean,
+        isPaused: () -> Boolean = { OpPause.paused },
     ): Pair<CopyOutcome, Boolean> {
         val srcIsContent = item.id.startsWith("content://")
         if (renameMove && dest is Dest.Path && !srcIsContent) {
@@ -1055,12 +1059,13 @@ object FileEngine {
                     src, dest.dir, targetName, replace,
                     fatLikeDest = dest.isFatLike(),
                     maxFileBytes = if (dest.isFat32()) FAT32_MAX_FILE_BYTES else null,
-                    onBytes = onBytes, isCancelled = isCancelled)
+                    onBytes = onBytes, isCancelled = isCancelled, isPaused = isPaused)
                 else copyStreamViaTemp(
                     openInput = { runCatching { src.inputStream() }.getOrNull() },
                     destDir = dest.dir, targetName = targetName,
                     expectedBytes = runCatching { src.length() }.getOrNull(),
                     replace = replace, onBytes = onBytes, isCancelled = isCancelled,
+                    isPaused = isPaused,
                     sourceModifiedAt = runCatching { src.lastModified() }.getOrNull())
             }
             !srcIsContent && dest is Dest.SafDest -> {
@@ -1074,7 +1079,7 @@ object FileEngine {
                     context, dest, targetName, replace,
                     openInput = { runCatching { src.inputStream() }.getOrNull() },
                     expectedBytes = runCatching { src.length() }.getOrNull(),
-                    onBytes = onBytes, isCancelled = isCancelled)
+                    onBytes = onBytes, isCancelled = isCancelled, isPaused = isPaused)
             }
             srcIsContent && dest is Dest.Path -> {
                 if (item.isFolder) pathCopySafFolder(
@@ -1084,6 +1089,7 @@ object FileEngine {
                     destDir = dest.dir, targetName = targetName,
                     expectedBytes = item.size,
                     replace = replace, onBytes = onBytes, isCancelled = isCancelled,
+                    isPaused = isPaused,
                     sourceModifiedAt = item.modifiedAt)
             }
             else -> { // SAF source -> SAF destination
@@ -1098,7 +1104,7 @@ object FileEngine {
                     context, dest, targetName, replace,
                     openInput = { runCatching { openInput(context, item) }.getOrNull() },
                     expectedBytes = item.size,
-                    onBytes = onBytes, isCancelled = isCancelled)
+                    onBytes = onBytes, isCancelled = isCancelled, isPaused = isPaused)
             }
         }
         return outcome to false
@@ -1113,6 +1119,7 @@ object FileEngine {
         context: Context, dest: Dest.SafDest, targetName: String, replace: Boolean,
         openInput: () -> java.io.InputStream?, expectedBytes: Long?,
         onBytes: (Long) -> Unit, isCancelled: () -> Boolean,
+        isPaused: () -> Boolean = { OpPause.paused },
     ): CopyOutcome {
         val tempName = safTempName()
         val tempUri = Saf.createFile(context, dest.uri, "application/octet-stream", tempName)
@@ -1131,7 +1138,10 @@ object FileEngine {
                 output.use { outs ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
-                        if (isCancelled()) throw CopyCancelledException()
+                        while (isPaused() && !isCancelled() &&
+                            !OpPause.cancelRequested) Thread.sleep(100)
+                        if (isCancelled() || OpPause.cancelRequested)
+                            throw CopyCancelledException()
                         val n = ins.read(buf); if (n < 0) break
                         outs.write(buf, 0, n); copied += n; onBytes(copied)
                     }

@@ -1,7 +1,11 @@
 package com.arybishal.filespace
 
 import android.app.Application
+import android.content.Intent
 import android.os.Bundle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,13 +37,26 @@ class FileSpaceApp : Application() {
 }
 
 class MainActivity : ComponentActivity() {
+    // Home-screen shortcut target (v0.4.0); singleTop so a shortcut
+    // tap while running arrives via onNewIntent.
+    private var shortcut by mutableStateOf<ShortcutRequest?>(null)
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         runCatching { FileSpaceApp.trimHandler?.invoke(level) }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shortcutRequestFrom(intent)?.let { shortcut = it }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { enableEdgeToEdge() }
-        setContent { FileSpaceRoot() }
+        shortcut = shortcutRequestFrom(intent)
+        setContent {
+            FileSpaceRoot(shortcut = shortcut,
+                onShortcutConsumed = { shortcut = null })
+        }
     }
 }

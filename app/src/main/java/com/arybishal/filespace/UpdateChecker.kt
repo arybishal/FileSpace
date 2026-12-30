@@ -52,6 +52,9 @@ object UpdateChecker {
                     }
                 }
             }
+            if (apkUrl.isNotEmpty() && !isTrustedApkUrl(apkUrl)) {
+                return UpdateCheck.Failed("The update file link was not from GitHub, so it was refused.")
+            }
             if (apkUrl.isEmpty()) {
                 return UpdateCheck.Failed("Version $version exists but no installable file was attached to it.")
             }
@@ -68,6 +71,16 @@ object UpdateChecker {
             UpdateCheck.Failed("Could not read update information. Check your connection and try again.")
         }
     }
+
+    /** Only GitHub release-download hosts over https (appfulltest
+     *  v0.3.4 R17: a tampered/malformed payload must not point the
+     *  installer at an arbitrary server). Pure, unit-tested. */
+    fun isTrustedApkUrl(url: String): Boolean = try {
+        val u = java.net.URI(url)
+        u.scheme == "https" && u.host in setOf(
+            "github.com", "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com")
+    } catch (_: Exception) { false }
 
     fun check(currentVersion: String): UpdateCheck {
         var conn: HttpURLConnection? = null
@@ -101,6 +114,9 @@ object UpdateChecker {
         if (!dir.exists()) dir.mkdirs()
         val target = File(dir, "FileSpace-v${info.version}.apk")
         val partial = File(dir, "FileSpace-v${info.version}.apk.part")
+        if (!isTrustedApkUrl(info.apkUrl)) {
+            throw IllegalStateException("Update link was not from GitHub, so it was refused.")
+        }
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {

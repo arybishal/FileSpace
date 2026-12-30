@@ -740,6 +740,9 @@ fun StorageScreen(state: AppState) {
                     }
                 }
             }
+            if (volumes.any { it.removable }) {
+                item { RemovableGuidanceText() }
+            }
             if (scan.scanning && scan.result == null) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(16.dp),
@@ -938,7 +941,8 @@ fun CleanupScreen(state: AppState) {
                 Text("Nothing is deleted automatically. Tick what you no longer " +
                     "need, check the total, then move it to the Recycle Bin — " +
                     "space is freed when the bin is emptied, and items can be " +
-                    "restored for 7 days.",
+                    "restored while kept in the bin (" +
+                    binRetentionLabel(state.settings.binRetentionDays) + ").",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))

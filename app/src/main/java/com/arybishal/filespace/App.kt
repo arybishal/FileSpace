@@ -79,6 +79,7 @@ sealed class Route {
     object Ftp : Route()
     object Cleanup : Route()
     object Settings : Route()
+    object Vault : Route()
 }
 
 // Reference bottom bar: exactly two tabs, Recent and Browse.
@@ -158,7 +159,8 @@ class AppState(
 
     /** Clears progress + journal; shows the full report when there
      *  is anything to explain, otherwise a one-line snackbar. */
-    fun finishOperation(report: OpReport, successMessage: String? = null) {
+    fun finishOperation(report: OpReport, successMessage: String? = null,
+                        suppressSnackbar: Boolean = false) {
         // Transfer files screen: keep the real outcome (Batch B engine).
         val record = TransferRecord(report.title, System.currentTimeMillis(),
             report.summaryLine(), report.items, report.cancelled)
@@ -174,9 +176,12 @@ class AppState(
         currentJournal = null
         scope.launch { withContext(Dispatchers.IO) { JournalStore.clear(context) } }
         if (report.needsReport) opReport = report
-        else snackbar(successMessage ?: report.summaryLine())
+        else if (!suppressSnackbar) snackbar(successMessage ?: report.summaryLine())
     }
     var snackbar: (String) -> Unit = {}
+    /** Snackbar with one action (e.g. Undo delete). Set by root. */
+    var snackbarWithAction: (String, String, () -> Unit) -> Unit =
+        { msg, _, _ -> snackbar(msg) }
     var openRoute: (Route) -> Unit = {}
     var goBack: () -> Unit = {}
     var switchTab: (Tab) -> Unit = {}
@@ -489,7 +494,8 @@ fun mediaPermissions(): Array<String> =
     else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 
 @Composable
-fun FileSpaceRoot() {
+fun FileSpaceRoot(shortcut: ShortcutRequest? = null,
+                  onShortcutConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { Store(context.applicationContext) }
@@ -527,6 +533,14 @@ fun FileSpaceRoot() {
         var stack by remember { mutableStateOf<List<Route>>(emptyList()) }
         val snackbarHost = remember { SnackbarHostState() }
         state.snackbar = { msg -> scope.launch { snackbarHost.showSnackbar(msg) } }
+        state.snackbarWithAction = { msg, label, action ->
+            scope.launch {
+                val result = snackbarHost.showSnackbar(
+                    message = msg, actionLabel = label,
+                    duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed) action()
+            }
+        }
         state.openRoute = { route -> stack = stack + route }
         state.goBack = { if (stack.isNotEmpty()) stack = stack.dropLast(1) }
         state.switchTab = { t -> tab = t; stack = emptyList() }
@@ -568,7 +582,7 @@ fun FileSpaceRoot() {
             val recovery = withContext(Dispatchers.IO) {
                 runCatching {
                     val adopted = Trash.recoverOrphans(context)
-                    Trash.purgeExpired(context)
+                    purgeBinWithRetention(context, settings.binRetentionDays)
                     val journal = JournalStore.read(context)
                     if (journal == null) {
                         if (adopted.isEmpty()) null else OpReport(
@@ -617,11 +631,67 @@ fun FileSpaceRoot() {
             }
         }
 
+        // App lock (v0.4.0): locked on launch when enabled + PIN set,
+        // and again on resume after >30s in background. Enabling it in
+        // Settings does not lock the current session immediately.
+        val hasLockPin = remember(settings.appLockEnabled, state.resumeTick) {
+            LockPin.hasPin(context) }
+        val lockRequired = settings.appLockEnabled && hasLockPin
+        var locked by remember {
+            mutableStateOf(settings.appLockEnabled && LockPin.hasPin(context)) }
+        var backgroundedAt by remember { mutableStateOf(0L) }
+
+        // Live mount/unmount (USB/OTG/SD): refresh places + lists.
+        DisposableEffect(Unit) {
+            if (Build.VERSION.SDK_INT < 30) return@DisposableEffect onDispose { }
+            val sm = context.getSystemService(android.os.storage.StorageManager::class.java)
+            val callback = object :
+                android.os.storage.StorageManager.StorageVolumeCallback() {
+                override fun onStateChanged(
+                    volume: android.os.storage.StorageVolume) {
+                    state.refreshPlaces()
+                    state.resumeTick++
+                    val label = runCatching { volume.getDescription(context) }
+                        .getOrNull() ?: "Storage"
+                    state.snackbar("Storage changed: $label (${volume.state})")
+                }
+            }
+            runCatching {
+                sm?.registerStorageVolumeCallback(
+                    java.util.concurrent.Executors.newSingleThreadExecutor(), callback)
+            }
+            onDispose { runCatching { sm?.unregisterStorageVolumeCallback(callback) } }
+        }
+
+        // Home-screen shortcut: open folder in Browser / file in
+        // Preview. Pushed behind the lock gate when locked.
+        LaunchedEffect(shortcut?.at) {
+            val req = shortcut ?: return@LaunchedEffect
+            val item = FsItem(req.path, req.name, req.isFolder,
+                placeId = req.placeId)
+            if (req.isFolder) {
+                val place = state.places().firstOrNull { it.id == req.placeId }
+                    ?: Place(req.placeId, req.name, PlaceKind.INTERNAL, req.path)
+                stack = stack + Route.Browser(place, req.path, req.name)
+            } else {
+                stack = stack + Route.Preview(item, listOf(item))
+            }
+            onShortcutConsumed()
+        }
+
         // Resume install after user grants "install unknown apps".
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                    backgroundedAt = System.currentTimeMillis()
+                }
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    if (lockRequired && backgroundedAt > 0 &&
+                        System.currentTimeMillis() - backgroundedAt > 30_000) {
+                        locked = true
+                    }
+                    backgroundedAt = 0L
                     state.resumeTick++ // refresh Recent/Browse/all-files state
                     val apk = pendingInstall
                     if (apk != null && UpdateChecker.canInstall(context)) {
@@ -677,9 +747,18 @@ fun FileSpaceRoot() {
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                         .glassTint(RoundedCornerShape(999.dp), GlassTokens.PanelAlpha)
                         .padding(horizontal = 18.dp, vertical = 12.dp)) {
-                        Text(data.visuals.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(data.visuals.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f))
+                            data.visuals.actionLabel?.let { label ->
+                                TextButton(onClick = { data.performAction() },
+                                    modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text(label, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -730,6 +809,7 @@ fun FileSpaceRoot() {
                     is Route.Storage -> StorageScreen(state)
                     is Route.Ftp -> FtpScreen(state)
                     is Route.Cleanup -> CleanupScreen(state)
+                    is Route.Vault -> VaultScreen(state)
                     is Route.Settings -> SettingsScreen(state,
                         updateStatus = updateStatus,
                         onCheckUpdate = { runUpdateCheck(manual = true) })
@@ -811,11 +891,11 @@ fun FileSpaceRoot() {
                               horizontalAlignment = Alignment.CenterHorizontally,
                               verticalArrangement = Arrangement.Center,
                           ) {
-                              Icon(t.icon, contentDescription = t.label,
+                              Icon(t.icon, contentDescription = tr(settings.language, t.label, t.label),
                                   tint = MaterialTheme.colorScheme.onSurface
                                       .copy(alpha = if (selected) 1f else 0.88f),
                                   modifier = Modifier.size(20.dp))
-                              Text(t.label, fontSize = 11.sp,
+                              Text(tr(settings.language, t.label, t.label), fontSize = 11.sp,
                                   fontWeight = if (selected) FontWeight.SemiBold
                                                else FontWeight.Normal,
                                   color = MaterialTheme.colorScheme.onSurface
@@ -828,13 +908,13 @@ fun FileSpaceRoot() {
             }
         }
 
-        if (!settings.onboardingDone) {
+        if (!locked && !settings.onboardingDone) {
             FileAccessSetupDialog(state, freshInstall = true)
-        } else if (showAccessSetup) {
+        } else if (!locked && showAccessSetup) {
             FileAccessSetupDialog(state, freshInstall = false)
         }
 
-        updateInfo?.let { info ->
+        (if (locked) null else updateInfo)?.let { info ->
             AlertDialog(
                 onDismissRequest = { updateInfo = null },
                 title = { Text("Update available: v${info.version}") },
@@ -847,6 +927,13 @@ fun FileSpaceRoot() {
                         Box(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
                             Text(info.notes, style = MaterialTheme.typography.bodySmall)
                         }
+                        Spacer(Modifier.height(12.dp))
+                        Text("Google Play Protect may warn because FileSpace is installed " +
+                            "outside Play Store and can install APKs / access all files " +
+                            "(needed for file manager + APK tap). It cannot be bypassed. " +
+                            "If blocked, tap More details, then Install anyway.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                         downloading?.let { (done, total) ->
                             Spacer(Modifier.height(12.dp))
                             LinearProgressIndicator(
@@ -876,16 +963,24 @@ fun FileSpaceRoot() {
         state.opProgress?.let { progress ->
             OperationProgressDialog(progress) { state.cancelOperation() }
         }
-        state.opReport?.let { report ->
+        (if (locked) null else state.opReport)?.let { report ->
             OperationReportDialog(report) { state.opReport = null }
         }
-        if (showInstallGuide) {
+        if (locked && lockRequired) {
+            // Above Scaffold + dialogs; FLAG_SECURE inside LockScreen.
+            Box(Modifier.fillMaxSize()) {
+                LockScreen(state, "FileSpace locked",
+                    "Enter your PIN to continue.",
+                    onUnlock = { locked = false })
+            }
+        }
+        if (!locked && showInstallGuide) {
             AlertDialog(
                 onDismissRequest = { showInstallGuide = false },
                 title = { Text("Allow installing FileSpace updates") },
                 text = { Text("Android needs your permission to install the downloaded update. " +
                     "Tap Open settings, turn on \"Allow from this source\" for FileSpace, then come back — " +
-                    "the install will continue automatically.") },
+                    "the install will continue automatically. If Play Protect blocks it, tap More details, then Install anyway.") },
                 confirmButton = {
                     Button(onClick = {
                         runCatching { context.startActivity(UpdateChecker.unknownSourcesIntent(context)) }
@@ -1110,6 +1205,10 @@ fun SearchScreen(state: AppState) {
     val context = LocalContext.current
     var query by remember { mutableStateOf(state.searchCacheQuery) }
     var kindFilter by remember { mutableStateOf(state.searchCacheKind) }
+    // v0.4.0 filters: size bucket, date bucket, hidden toggle.
+    var sizeFilter by remember { mutableStateOf(0) } // 0 any,1 <1MB,2 1-10,3 10-100,4 >100MB
+    var dateFilter by remember { mutableStateOf(0) } // 0 any,1 today,2 week,3 month,4 year
+    var includeHidden by remember { mutableStateOf(state.settings.showHidden) }
     var results by remember { mutableStateOf(state.searchCacheResults) }
     var truncated by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
@@ -1119,20 +1218,50 @@ fun SearchScreen(state: AppState) {
 
     fun runSearch() {
         job?.cancel()
-        if (query.isBlank() && kindFilter == null) { results = null; searching = false; return }
+        if (query.isBlank() && kindFilter == null && sizeFilter == 0 &&
+            dateFilter == 0) { results = null; searching = false; return }
         searching = true
         val q = query; val kind = kindFilter
+        val sizeSel = sizeFilter; val dateSel = dateFilter
+        val hiddenSel = includeHidden
         job = state.scope.launch {
             kotlinx.coroutines.delay(300) // debounce typing
             val self = coroutineContext[Job]
             val cancelled = { self?.isActive != true }
-            val filter = SearchFilter(query = q, kind = kind)
+            val mb = 1024L * 1024
+            val (minSize, maxSize) = when (sizeSel) {
+                1 -> null to mb
+                2 -> mb to 10 * mb
+                3 -> 10 * mb to 100 * mb
+                4 -> 100 * mb to null
+                else -> null to null
+            }
+            val nowMs = System.currentTimeMillis()
+            val modifiedAfter = when (dateSel) {
+                1 -> { // start of today, local
+                    val cal = java.util.Calendar.getInstance()
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    cal.set(java.util.Calendar.MINUTE, 0)
+                    cal.set(java.util.Calendar.SECOND, 0)
+                    cal.set(java.util.Calendar.MILLISECOND, 0)
+                    cal.timeInMillis
+                }
+                2 -> nowMs - 7 * DAY_MS
+                3 -> nowMs - 30 * DAY_MS
+                4 -> nowMs - 365 * DAY_MS
+                else -> null
+            }
+            val filter = SearchFilter(query = q, kind = kind,
+                minSize = minSize, maxSize = maxSize,
+                modifiedAfter = modifiedAfter,
+                modifiedBefore = if (dateSel == 0) null else nowMs,
+                includeHidden = hiddenSel)
             val roots = withContext(Dispatchers.IO) {
                 FileEngine.volumes(context).map { File(it.path) } }
             // Cancellation is wired INTO the walk (Batch D): typing
             // again or leaving stops the IO scan, not just the UI job.
             val (found, trunc) = withContext(Dispatchers.IO) {
-                FileEngine.searchLocal(roots, filter, state.settings.showHidden,
+                FileEngine.searchLocal(roots, filter, hiddenSel,
                     isCancelled = cancelled)
             }
             if (cancelled()) return@launch
@@ -1210,6 +1339,41 @@ fun SearchScreen(state: AppState) {
                     border = glassChipBorder(kindFilter == kind),
                 )
             }
+            Spacer(Modifier.width(8.dp))
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Any size", "<1 MB", "1–10 MB", "10–100 MB", ">100 MB")
+                .forEachIndexed { i, label ->
+                    FilterChip(
+                        selected = sizeFilter == i,
+                        onClick = { sizeFilter = i; runSearch() },
+                        label = { Text(label, maxLines = 1, softWrap = false) },
+                        colors = glassChipColors(),
+                        border = glassChipBorder(sizeFilter == i))
+                }
+            Spacer(Modifier.width(8.dp))
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Any date", "Today", "This week", "This month", "This year")
+                .forEachIndexed { i, label ->
+                    FilterChip(
+                        selected = dateFilter == i,
+                        onClick = { dateFilter = i; runSearch() },
+                        label = { Text(label, maxLines = 1, softWrap = false) },
+                        colors = glassChipColors(),
+                        border = glassChipBorder(dateFilter == i))
+                }
+            FilterChip(
+                selected = includeHidden,
+                onClick = { includeHidden = !includeHidden; runSearch() },
+                label = { Text("Hidden files", maxLines = 1, softWrap = false) },
+                colors = glassChipColors(),
+                border = glassChipBorder(includeHidden))
+            Spacer(Modifier.width(8.dp))
         }
         when {
             searching -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1266,8 +1430,10 @@ fun SearchScreen(state: AppState) {
         if (!sel.active) Box(Modifier.imePadding()) {
             BottomActionBar(listOf(
                 BottomAction(FsIcons.Close, "Clear",
-                    enabled = query.isNotEmpty() || results != null) {
+                    enabled = query.isNotEmpty() || results != null ||
+                        sizeFilter != 0 || dateFilter != 0) {
                     job?.cancel(); query = ""; results = null; searching = false
+                    kindFilter = null; sizeFilter = 0; dateFilter = 0
                 },
                 BottomAction(FsIcons.Back, "Cancel search") {
                     job?.cancel(); state.goBack()
@@ -1300,12 +1466,17 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
     var showView by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     var showLicences by remember { mutableStateOf(false) }
+    var showLanguage by remember { mutableStateOf(false) }
+    var showRetention by remember { mutableStateOf(false) }
+    var showSetPin by remember { mutableStateOf(false) }
+    var pinTick by remember { mutableStateOf(0) }
+    val hasPin = remember(pinTick) { LockPin.hasPin(context) }
     LaunchedEffect(Unit) {
         state.refreshCloudAccounts()
         cacheBytes = withContext(Dispatchers.IO) { FileEngine.cacheSize(context) }
     }
     Column(Modifier.fillMaxSize()) {
-        PushedTopBar("Settings", onBack = state.goBack)
+        PushedTopBar(tr(s.language, "Settings", "Settings"), onBack = state.goBack)
         LazyColumn(state = state.listState("settings"), modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item { SectionHeader("Appearance") }
             item {
@@ -1381,6 +1552,18 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                         GlassSwitch(checked = s.thumbnails,
                             onCheckedChange = { v -> state.updateSettings { it.copy(thumbnails = v) } })
                     })
+                SettingsRow(FsIcons.Doc, tr(s.language, "Language", "Language"),
+                    "Tab labels and main headings",
+                    value = if (s.language == "NE") "नेपाली" else "English",
+                    onClick = { showLanguage = true })
+                SettingsRow(FsIcons.Grid, tr(s.language, "Dual pane", "Dual pane"),
+                    "Open folders in two side-by-side panes (best in landscape)",
+                    trailing = {
+                        GlassSwitch(checked = s.dualPane,
+                            onCheckedChange = { v ->
+                                state.updateSettings { it.copy(dualPane = v) } },
+                            description = "Dual pane")
+                    })
             }
             item { SectionHeader("Permissions") }
             item {
@@ -1449,11 +1632,19 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                         }
                     })
             }
-            item { SectionHeader("Recycle Bin") }
+            item { SectionHeader(tr(s.language, "Recycle Bin", "Recycle Bin")) }
             item {
-                SettingsRow(FsIcons.Trash, "Recycle Bin",
-                    "Deleted files stay 7 days, then are permanently deleted",
+                SettingsRow(FsIcons.Trash, tr(s.language, "Recycle Bin", "Recycle Bin"),
+                    if (s.binRetentionDays <= 0)
+                        "Deleted files stay until you empty the bin"
+                    else "Deleted files stay ${s.binRetentionDays} days, " +
+                        "then are permanently deleted",
                     onClick = { state.openRoute(Route.RecycleBin) })
+                SettingsRow(FsIcons.Clock, "Keep deleted files for",
+                    "After this, bin items are permanently deleted automatically",
+                    value = if (s.binRetentionDays <= 0) "Until emptied"
+                        else "${s.binRetentionDays} days",
+                    onClick = { showRetention = true })
             }
             item { SectionHeader("Android folder") }
             item {
@@ -1470,6 +1661,26 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
             }
             item { SectionHeader("Privacy") }
             item {
+                SettingsRow(FsIcons.Lock, tr(s.language, "App lock", "App lock"),
+                    if (hasPin) "PIN required on launch and after 30s in background"
+                    else "Set a PIN, then FileSpace asks for it on launch",
+                    trailing = {
+                        GlassSwitch(checked = s.appLockEnabled,
+                            onCheckedChange = { v ->
+                                if (v && !hasPin) showSetPin = true
+                                else state.updateSettings {
+                                    it.copy(appLockEnabled = v) }
+                            },
+                            description = "App lock")
+                    })
+                if (hasPin) {
+                    SettingsRow(FsIcons.Edit, "Change PIN",
+                        "Same PIN opens the Vault",
+                        onClick = { showSetPin = true })
+                }
+                SettingsRow(FsIcons.Lock, tr(s.language, "Vault", "Vault"),
+                    "AES-GCM encrypted copies in FileSpace's private folder",
+                    onClick = { state.openRoute(Route.Vault) })
                 SettingsRow(FsIcons.Lock, "Telemetry & ads", "None. No analytics, no ads, no account.",
                     value = "Off")
                 SettingsRow(FsIcons.Info, "What FileSpace can access",
@@ -1535,6 +1746,43 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                 }
                 state.updateSettings { it.copy(defaultSort = key, sortAscending = asc) }
                 showSort = false
+            })
+    }
+    if (showLanguage) {
+        ChoiceDialog(tr(s.language, "Language", "Language"),
+            listOf("English", "नेपाली (Nepali)"),
+            selected = if (s.language == "NE") 1 else 0,
+            onDismiss = { showLanguage = false },
+            onPick = { i ->
+                state.updateSettings { it.copy(language = if (i == 1) "NE" else "EN") }
+                showLanguage = false
+            })
+    }
+    if (showRetention) {
+        val options = listOf(7, 14, 30, 90, 0)
+        ChoiceDialog("Keep deleted files for",
+            listOf("7 days", "14 days", "30 days", "90 days",
+                "Until I empty the bin"),
+            selected = options.indexOf(s.binRetentionDays).coerceAtLeast(0),
+            onDismiss = { showRetention = false },
+            onPick = { i ->
+                state.updateSettings { it.copy(binRetentionDays = options[i]) }
+                showRetention = false
+            })
+    }
+    if (showSetPin) {
+        SetPinDialog(if (hasPin) "Change PIN" else "Set app-lock PIN",
+            onDismiss = { showSetPin = false },
+            onSet = { pin ->
+                state.scope.launch {
+                    withContext(Dispatchers.IO) { LockPin.setPin(context, pin) }
+                    showSetPin = false; pinTick++
+                    // First PIN comes from the App lock toggle: turn it
+                    // on. Changing an existing PIN leaves the toggle as-is.
+                    if (!hasPin) state.updateSettings {
+                        it.copy(appLockEnabled = true) }
+                    state.snackbar("PIN set")
+                }
             })
     }
     if (showLicences) {
@@ -1705,8 +1953,8 @@ fun glassChipColors() = FilterChipDefaults.filterChipColors(
     containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(
         alpha = glassTintAlpha(GlassTokens.ChipAlpha, LocalGlassConfig.current.enabled)),
     labelColor = MaterialTheme.colorScheme.onSurface,
-    selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
-    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
 )
 
 @Composable

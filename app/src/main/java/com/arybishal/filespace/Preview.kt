@@ -40,10 +40,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
-import android.media.MediaPlayer
 import android.widget.MediaController
 import android.widget.VideoView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withContext
@@ -53,18 +53,43 @@ import java.io.File
 fun mediaItems(siblings: List<FsItem>): List<FsItem> =
     siblings.filter { it.kind == FileKind.IMAGE || it.kind == FileKind.VIDEO }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun ImagePreview(item: FsItem, siblings: List<FsItem>,
                  onCurrentChanged: (FsItem) -> Unit = {}) {
     // Gallery swipe (v0.2.1): photo+video pager in folder order.
     val media = remember(siblings) { mediaItems(siblings) }
     val start = media.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+    var showExif by remember { mutableStateOf(false) }
     if (media.size <= 1) {
-        if (item.kind == FileKind.VIDEO) MediaPreview(item) else ZoomableImage(item)
+        Box(Modifier.fillMaxSize()) {
+            if (item.kind == FileKind.VIDEO) MediaPreview(item) else ZoomableImage(item)
+            if (item.kind == FileKind.IMAGE) {
+                GlassIconButton(FsIcons.Info, "Photo details (EXIF)",
+                    onClick = { showExif = true },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 8.dp))
+            }
+        }
+        if (showExif) ExifDialog(item, onDismiss = { showExif = false })
         return
     }
     val pager = rememberPagerState(initialPage = start) { media.size }
     var zoomed by remember { mutableStateOf(false) }
+    var slideshow by remember { mutableStateOf(false) }
+    // Slideshow: auto-advance every 3 s; pauses while zoomed,
+    // while the user is swiping (touch), and on video pages.
+    LaunchedEffect(slideshow, pager.currentPage, zoomed) {
+        if (!slideshow || zoomed) return@LaunchedEffect
+        if (media.getOrNull(pager.currentPage)?.kind == FileKind.VIDEO)
+            return@LaunchedEffect
+        kotlinx.coroutines.delay(3000)
+        if (slideshow && !zoomed && !pager.isScrollInProgress) {
+            val next = if (pager.currentPage >= media.lastIndex) 0
+                else pager.currentPage + 1
+            pager.animateScrollToPage(next)
+        }
+    }
     // Bottom actions/date always act on the page actually shown.
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage }.collect { page ->
@@ -76,18 +101,285 @@ fun ImagePreview(item: FsItem, siblings: List<FsItem>,
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(),
             // Zoomed photo pans; unzoomed swipes to next media.
             userScrollEnabled = !zoomed,
-            beyondViewportPageCount = 0) { page ->
+            beyondViewportPageCount = 1) { page ->
             val pageItem = media[page]
             if (pageItem.kind == FileKind.VIDEO) {
-                // VideoView stops on page leave (onRelease).
-                MediaPreview(pageItem)
+                // Only the settled page owns a VideoView: neighbour
+                // preload pages show a thumbnail, so videos never
+                // autoplay off-screen or fight the swipe gesture
+                // (Gallery video fix, v0.3.5).
+                PagerVideoPage(pageItem,
+                    isCurrent = page == pager.currentPage &&
+                        !pager.isScrollInProgress)
             } else {
                 ZoomableImage(pageItem) { scale -> zoomed = scale > 1f }
             }
         }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        if (pager.currentPage > 0) {
+            GlassIconButton(FsIcons.Back, "Previous",
+                onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp))
+        }
+        if (pager.currentPage < media.lastIndex) {
+            GlassIconButton(FsIcons.ChevronR, "Next",
+                onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp))
+        }
+        Text("${pager.currentPage + 1} / ${media.size}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+        // Front controls: slideshow toggle + EXIF for the shown photo.
+        Row(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassIconButton(
+                if (slideshow) FsIcons.Pause else FsIcons.Play,
+                if (slideshow) "Stop slideshow" else "Start slideshow (3s)",
+                onClick = { slideshow = !slideshow })
+            if (media.getOrNull(pager.currentPage)?.kind == FileKind.IMAGE) {
+                GlassIconButton(FsIcons.Info, "Photo details (EXIF)",
+                    onClick = { showExif = true })
+            }
+        }
+        if (slideshow) {
+            Text("Slideshow · 3s",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.TopStart)
+                    .padding(top = 8.dp, start = 12.dp))
+        }
+    }
+    if (showExif) {
+        media.getOrNull(pager.currentPage)?.let { current ->
+            ExifDialog(current, onDismiss = { showExif = false })
+        }
     }
 }
 
+/** Current subtitle cue overlay (sidecar .srt). */
+@Composable
+private fun BoxScope.SubtitleOverlay(cues: List<SrtCue>, positionMs: Int,
+                                     enabled: Boolean) {
+    if (!enabled || cues.isEmpty()) return
+    val text = srtCueAt(cues, positionMs.toLong()) ?: return
+    Surface(color = Color.Black.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.align(Alignment.BottomCenter)
+            .padding(horizontal = 24.dp, vertical = 64.dp)) {
+        Text(text, color = Color.White, fontSize = 15.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+    }
+}
+
+/** Transient "Resumed at m:ss" chip. */
+@Composable
+private fun BoxScope.ResumedChip(resumedAtMs: Int?) {
+    if (resumedAtMs == null) return
+    Surface(color = Color.Black.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
+        Text("Resumed at ${formatClock(resumedAtMs)}", color = Color.White,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
+    }
+}
+
+/** Right-side vertical action rail (user design 2026-12-30,
+ *  TikTok/Instagram style): Edit, Share, Delete, Favorite with
+ *  labels, Liquid Glass kit v3 tint, thumb reach. Replaces the
+ *  bottom action bar in the media viewer (no duplication). */
+@Composable
+fun MediaActionRail(
+    isFavorite: Boolean,
+    onEdit: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier.glassTint(RoundedCornerShape(26.dp), GlassTokens.PanelAlpha)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        @Composable fun railItem(
+            icon: androidx.compose.ui.graphics.vector.ImageVector,
+            label: String, tint: Color? = null, onClick: () -> Unit,
+        ) {
+            Column(
+                Modifier.widthIn(min = 52.dp).heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onClick)
+                    .padding(vertical = 5.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(icon, contentDescription = label,
+                    tint = tint ?: MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(23.dp))
+                Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false,
+                    color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        railItem(FsIcons.EditNote, "Edit", onClick = onEdit)
+        railItem(FsIcons.Share, "Share", onClick = onShare)
+        railItem(FsIcons.Trash, "Delete",
+            tint = MaterialTheme.colorScheme.error, onClick = onDelete)
+        railItem(
+            if (isFavorite) FsIcons.Heart else FsIcons.HeartBorder,
+            "Favorite",
+            tint = if (isFavorite) Color(0xFFE8322A) else null,
+            onClick = onToggleFavorite)
+    }
+}
+
+/** One video page inside the gallery pager. Current page: real
+ *  VideoView, autoplay, tap play/pause, own seek slider (no
+ *  MediaController — it consumed horizontal swipes). Neighbour
+ *  page: thumbnail + play badge only, nothing plays off-screen. */
+@Composable
+private fun PagerVideoPage(item: FsItem, isCurrent: Boolean) {
+    val context = LocalContext.current
+    if (!isCurrent) {
+        Box(Modifier.fillMaxSize().background(Color.Black),
+            contentAlignment = Alignment.Center) {
+            FileTile(item, 320, showThumb = true)
+            Surface(shape = androidx.compose.foundation.shape.CircleShape,
+                color = Color.Black.copy(alpha = 0.5f)) {
+                Icon(FsIcons.Play, contentDescription = "Video",
+                    tint = Color.White,
+                    modifier = Modifier.padding(14.dp).size(38.dp))
+            }
+        }
+        return
+    }
+    var error by remember(item.id) { mutableStateOf<String?>(null) }
+    var playing by remember(item.id) { mutableStateOf(true) }
+    var positionMs by remember(item.id) { mutableStateOf(0) }
+    var durationMs by remember(item.id) { mutableStateOf(0) }
+    var viewRef by remember(item.id) { mutableStateOf<VideoView?>(null) }
+    var cues by remember(item.id) { mutableStateOf<List<SrtCue>>(emptyList()) }
+    var subsOn by remember(item.id) { mutableStateOf(true) }
+    var resumedAtMs by remember(item.id) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(item.id) {
+        cues = withContext(Dispatchers.IO) { loadSidecarSubtitles(item) }
+    }
+    LaunchedEffect(resumedAtMs) {
+        if (resumedAtMs != null) {
+            kotlinx.coroutines.delay(2500); resumedAtMs = null
+        }
+    }
+    // Save resume position on leave (throttled saves in the loop).
+    DisposableEffect(item.id) {
+        onDispose {
+            viewRef?.let { v ->
+                VideoResume.save(context, item.id,
+                    runCatching { v.currentPosition }.getOrDefault(0),
+                    runCatching { v.duration }.getOrDefault(0))
+            }
+        }
+    }
+    LaunchedEffect(item.id) {
+        var ticks = 0
+        while (true) {
+            viewRef?.let { v ->
+                positionMs = runCatching { v.currentPosition }.getOrDefault(0)
+                if (durationMs <= 0) durationMs =
+                    runCatching { v.duration }.getOrDefault(0).coerceAtLeast(0)
+                playing = runCatching { v.isPlaying }.getOrDefault(playing)
+                if (++ticks % 16 == 0 && playing) {
+                    VideoResume.save(context, item.id, positionMs, durationMs)
+                }
+            }
+            kotlinx.coroutines.delay(300)
+        }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black),
+        contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    viewRef = this
+                    setVideoURI(FileEngine.itemUri(ctx, item))
+                    setOnPreparedListener { mp ->
+                        durationMs = mp.duration.coerceAtLeast(0)
+                        val target = VideoResume.resumeTarget(
+                            VideoResume.load(context, item.id), durationMs)
+                        if (target != null) {
+                            seekTo(target); positionMs = target
+                            resumedAtMs = target
+                        }
+                        mp.start(); playing = true
+                    }
+                    setOnCompletionListener {
+                        playing = false
+                        VideoResume.clear(context, item.id)
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        error = "This video's codec is not supported by " +
+                            "the built-in player. Try Open in another app."
+                        true
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { view ->
+                runCatching { view.stopPlayback() }
+                viewRef = null
+            },
+        )
+        // Tap layer above the VideoView; tap detector cancels on
+        // drag so the pager still receives horizontal swipes.
+        Box(Modifier.fillMaxSize().pointerInput(item.id) {
+            detectTapGestures(onTap = {
+                val v = viewRef ?: return@detectTapGestures
+                if (v.isPlaying) { v.pause(); playing = false }
+                else { v.start(); playing = true }
+            })
+        })
+        if (!playing && error == null) {
+            Surface(shape = androidx.compose.foundation.shape.CircleShape,
+                color = Color.Black.copy(alpha = 0.45f)) {
+                Icon(FsIcons.Play, contentDescription = "Play",
+                    tint = Color.White,
+                    modifier = Modifier.padding(14.dp).size(40.dp))
+            }
+        }
+        error?.let { ErrorBanner(it) }
+        SubtitleOverlay(cues, positionMs, subsOn)
+        ResumedChip(resumedAtMs)
+        if (cues.isNotEmpty()) {
+            FilterChip(selected = subsOn, onClick = { subsOn = !subsOn },
+                label = { Text("CC", maxLines = 1, softWrap = false) },
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 76.dp))
+        }
+        // Seek stays at the bottom, clear of the right rail.
+        Column(Modifier.align(Alignment.BottomStart)
+                .fillMaxWidth().padding(start = 14.dp, end = 84.dp, bottom = 8.dp)) {
+            Row {
+                Text(formatClock(positionMs), color = Color.White,
+                    fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text(formatClock(durationMs), color = Color.White, fontSize = 11.sp)
+            }
+            Slider(
+                value = if (durationMs > 0)
+                    (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                onValueChange = { f ->
+                    if (durationMs > 0) {
+                        val target = (f * durationMs).toInt()
+                        viewRef?.seekTo(target); positionMs = target
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
+            )
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
     val context = LocalContext.current
@@ -133,16 +425,32 @@ private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
         onZoomChanged(scale)
         offset = if (scale > 1f) offset + pan else Offset.Zero
     }
+    var gifFailed by remember(item.id) { mutableStateOf(false) }
+    val isGif = item.extension == "gif" || item.mimeType == "image/gif"
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.Center) {
         val bmp = bitmap
         when {
+            isGif && !gifFailed -> AnimatedGifImage(
+                item,
+                modifier = Modifier.fillMaxSize()
+                    .graphicsLayer(scaleX = scale, scaleY = scale,
+                        translationX = offset.x, translationY = offset.y)
+                    .transformable(state, canPan = { scale > 1f })
+                    .pointerInput(item.id) {
+                        detectTapGestures(onDoubleTap = {
+                            if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
+                            onZoomChanged(scale)
+                        })
+                    },
+                onFailed = { gifFailed = true },
+            )
             bmp != null && !bmp.isRecycled -> Image(
                 bmp.asImageBitmap(), contentDescription = item.name,
                 modifier = Modifier.fillMaxSize()
                     .graphicsLayer(scaleX = scale, scaleY = scale,
                         translationX = offset.x, translationY = offset.y)
-                    .transformable(state)
+                    .transformable(state, canPan = { scale > 1f })
                     .pointerInput(item.id) {
                         detectTapGestures(onDoubleTap = {
                             if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
@@ -163,20 +471,66 @@ private fun ZoomableImage(item: FsItem, onZoomChanged: (Float) -> Unit = {}) {
 fun MediaPreview(item: FsItem) {
     val context = LocalContext.current
     var error by remember(item.id) { mutableStateOf<String?>(null) }
-    var playing by remember(item.id) { mutableStateOf(true) }
-    var positionMs by remember(item.id) { mutableStateOf(0) }
-    var durationMs by remember(item.id) { mutableStateOf(0) }
 
     if (item.kind == FileKind.VIDEO) {
+        var positionMs by remember(item.id) { mutableStateOf(0) }
+        var cues by remember(item.id) { mutableStateOf<List<SrtCue>>(emptyList()) }
+        var subsOn by remember(item.id) { mutableStateOf(true) }
+        var resumedAtMs by remember(item.id) { mutableStateOf<Int?>(null) }
+        var viewRef by remember(item.id) { mutableStateOf<VideoView?>(null) }
+        LaunchedEffect(item.id) {
+            cues = withContext(Dispatchers.IO) { loadSidecarSubtitles(item) }
+        }
+        LaunchedEffect(resumedAtMs) {
+            if (resumedAtMs != null) {
+                kotlinx.coroutines.delay(2500); resumedAtMs = null
+            }
+        }
+        DisposableEffect(item.id) {
+            onDispose {
+                viewRef?.let { v ->
+                    VideoResume.save(context, item.id,
+                        runCatching { v.currentPosition }.getOrDefault(0),
+                        runCatching { v.duration }.getOrDefault(0))
+                }
+            }
+        }
+        LaunchedEffect(item.id) {
+            var ticks = 0
+            while (true) {
+                viewRef?.let { v ->
+                    positionMs = runCatching { v.currentPosition }.getOrDefault(0)
+                    if (++ticks % 10 == 0 &&
+                        runCatching { v.isPlaying }.getOrDefault(false)) {
+                        VideoResume.save(context, item.id, positionMs,
+                            runCatching { v.duration }.getOrDefault(0))
+                    }
+                }
+                kotlinx.coroutines.delay(500)
+            }
+        }
         Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             AndroidView(
                 factory = { ctx ->
                     VideoView(ctx).apply {
+                        viewRef = this
                         setVideoURI(FileEngine.itemUri(ctx, item))
                         val controller = MediaController(ctx)
                         controller.setAnchorView(this)
                         setMediaController(controller)
-                        setOnPreparedListener { it.start() }
+                        setOnPreparedListener { mp ->
+                            val target = VideoResume.resumeTarget(
+                                VideoResume.load(context, item.id),
+                                mp.duration.coerceAtLeast(0))
+                            if (target != null) {
+                                seekTo(target); positionMs = target
+                                resumedAtMs = target
+                            }
+                            mp.start()
+                        }
+                        setOnCompletionListener {
+                            VideoResume.clear(context, item.id)
+                        }
                         setOnErrorListener { _, _, _ ->
                             error = "This video's codec is not supported by the built-in player. Try Open with."
                             true
@@ -187,47 +541,49 @@ fun MediaPreview(item: FsItem) {
                 onRelease = { view ->
                     runCatching { view.stopPlayback() }
                     runCatching { view.setMediaController(null) }
+                    viewRef = null
                 },
             )
+            SubtitleOverlay(cues, positionMs, subsOn)
+            ResumedChip(resumedAtMs)
+            if (cues.isNotEmpty()) {
+                FilterChip(selected = subsOn, onClick = { subsOn = !subsOn },
+                    label = { Text("CC", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp))
+            }
             error?.let { ErrorBanner(it) }
         }
         return
     }
 
-    // Audio: platform MediaPlayer with our own controls.
-    val player = remember(item.id) { MediaPlayer() }
-    DisposableEffect(item.id) {
-        runCatching {
-            player.setDataSource(context, FileEngine.itemUri(context, item))
-            player.setOnPreparedListener {
-                durationMs = it.duration.coerceAtLeast(0)
-                it.start(); playing = true
-            }
-            player.setOnErrorListener { _, _, _ ->
-                error = "This audio file could not be played here. Try Open with."
-                true
-            }
-            player.prepareAsync()
-        }.onFailure { error = "This audio file could not be opened." }
-        onDispose { runCatching { player.release() } }
-    }
+    // Audio: foreground service owns playback (AudioService.kt) so
+    // leaving this screen keeps it playing; Stop ends it fully.
+    RequestNotificationPermissionOnce()
     LaunchedEffect(item.id) {
-        while (true) {
-            positionMs = runCatching { player.currentPosition }.getOrDefault(0)
-            kotlinx.coroutines.delay(500)
-        }
+        if (AudioPlayerState.itemId != item.id) AudioController.play(context, item)
     }
+    val isCurrent = AudioPlayerState.itemId == item.id
+    val playing = isCurrent && AudioPlayerState.playing
+    val positionMs = if (isCurrent) AudioPlayerState.positionMs else 0
+    val durationMs = if (isCurrent) AudioPlayerState.durationMs else 0
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(24.dp)) {
             FileTile(item, 96, showThumb = false)
             Spacer(Modifier.height(16.dp))
             Text(item.name, color = Color.White, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("Keeps playing in the background — control it from the notification.",
+                color = Color.White.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(16.dp))
             Slider(
-                value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                value = if (durationMs > 0)
+                    (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                 onValueChange = { frac ->
-                    if (durationMs > 0) player.seekTo((frac * durationMs).toInt())
+                    if (durationMs > 0)
+                        AudioController.seekTo((frac * durationMs).toInt())
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -238,16 +594,23 @@ fun MediaPreview(item: FsItem) {
                     style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(12.dp))
-            FilledIconButton(onClick = {
-                if (player.isPlaying) { player.pause(); playing = false }
-                else { player.start(); playing = true }
-            }, modifier = Modifier.size(64.dp)) {
-                Icon(if (playing) FsIcons.Pause else FsIcons.Play,
-                    contentDescription = if (playing) "Pause" else "Play",
-                    modifier = Modifier.size(32.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                FilledIconButton(onClick = {
+                    AudioController.toggle(context, item)
+                }, modifier = Modifier.size(64.dp)) {
+                    Icon(if (playing) FsIcons.Pause else FsIcons.Play,
+                        contentDescription = if (playing) "Pause" else "Play",
+                        modifier = Modifier.size(32.dp))
+                }
+                OutlinedButton(onClick = { AudioController.stop(context) },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Stop")
+                }
             }
         }
-        error?.let { ErrorBanner(it) }
+        (error ?: AudioPlayerState.error?.takeIf { isCurrent })
+            ?.let { ErrorBanner(it) }
     }
 }
 
@@ -285,7 +648,7 @@ private class PdfSession(val pfd: ParcelFileDescriptor, val renderer: PdfRendere
         cache[index]?.let { if (!it.isRecycled) return it }
         val bmp = runCatching {
             renderer.openPage(index).use { page ->
-                val w = widthPx.coerceIn(320, 1600)
+                val w = widthPx.coerceIn(320, 2560)
                 val h = (w.toFloat() * page.height / page.width).toInt()
                     .coerceIn(1, 3200)
                 Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
@@ -326,6 +689,10 @@ fun PdfPreview(item: FsItem) {
     var pageCount by remember(item.id) { mutableStateOf(0) }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
     var loading by remember(item.id) { mutableStateOf(true) }
+    var zoom by remember(item.id) { mutableStateOf(1f) }
+    var showJump by remember(item.id) { mutableStateOf(false) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     LaunchedEffect(item.id) {
         val opened = withContext(Dispatchers.IO) {
             runCatching {
@@ -363,15 +730,42 @@ fun PdfPreview(item: FsItem) {
             }
             error != null -> Text(error!!, modifier = Modifier.padding(24.dp),
                 style = MaterialTheme.typography.bodyMedium)
-            s != null -> LazyColumn(
-                Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+            s != null -> Column(Modifier.fillMaxSize()) {
+                // Front controls: page jump + zoom.
+                Row(Modifier.fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showJump = true },
+                        modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Page ${(listState.firstVisibleItemIndex + 1)
+                            .coerceAtMost(pageCount.coerceAtLeast(1))} / $pageCount")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { zoom = (zoom - 0.25f).coerceAtLeast(0.5f) },
+                        enabled = zoom > 0.5f,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("−") }
+                    Text("${(zoom * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 8.dp))
+                    OutlinedButton(
+                        onClick = { zoom = (zoom + 0.25f).coerceAtMost(2.5f) },
+                        enabled = zoom < 2.5f,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("+") }
+                }
+              LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+              ) {
                 items(pageCount, key = { it }) { index ->
                     var bmp by remember(index) { mutableStateOf<Bitmap?>(null) }
-                    LaunchedEffect(index, widthPx) {
-                        bmp = withContext(Dispatchers.IO) { s.render(index, widthPx) }
+                    LaunchedEffect(index, widthPx, zoom) {
+                        bmp = withContext(Dispatchers.IO) {
+                            s.render(index, (widthPx * zoom).toInt())
+                        }
                     }
                     Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
                         shadowElevation = 2.dp) {
@@ -394,8 +788,37 @@ fun PdfPreview(item: FsItem) {
                         modifier = Modifier.padding(8.dp),
                         style = MaterialTheme.typography.bodySmall)
                 }
+              }
             }
         }
+    }
+    if (showJump && pageCount > 0) {
+        var pageText by remember {
+            mutableStateOf("${listState.firstVisibleItemIndex + 1}") }
+        val target = pageText.toIntOrNull()
+        AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text("Go to page") },
+            text = {
+                OutlinedTextField(
+                    value = pageText,
+                    onValueChange = { pageText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Page (1–$pageCount)") },
+                    singleLine = true,
+                    isError = target == null || target !in 1..pageCount,
+                    modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showJump = false
+                    scope.launch { listState.scrollToItem((target ?: 1) - 1) }
+                }, enabled = target != null && target in 1..pageCount,
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Go") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJump = false },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") }
+            })
     }
 }
 
@@ -405,18 +828,33 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
     var text by remember(item.id) { mutableStateOf<String?>(null) }
     var original by remember(item.id) { mutableStateOf("") }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
+    var encoding by remember(item.id) { mutableStateOf("UTF-8") }
+    var pendingEncoding by remember(item.id) { mutableStateOf<String?>(null) }
+    var showDiscard by remember(item.id) { mutableStateOf(false) }
+    var allowBack by remember(item.id) { mutableStateOf(false) }
     val readOnly = (item.size ?: 0) > 2L * 1024 * 1024 || !item.canWrite || item.id.startsWith("content://")
-    LaunchedEffect(item.id) {
+    val dirty = text != null && text != original
+    // Unsaved-changes warning on back (system back; the top-bar
+    // back is the host screen's — see report integration note).
+    androidx.activity.compose.BackHandler(enabled = dirty && !allowBack) {
+        showDiscard = true
+    }
+    LaunchedEffect(item.id, encoding) {
+        val charset = when (encoding) {
+            "UTF-16" -> Charsets.UTF_16
+            "ISO-8859-1" -> Charsets.ISO_8859_1
+            else -> Charsets.UTF_8
+        }
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
                 val input = FileEngine.openInput(context, item) ?: error("Cannot open file")
                 // Stream only the first 2 MB — never the whole file.
                 input.use {
-                    readBounded(it, 2 * 1024 * 1024).bytes.toString(Charsets.UTF_8)
+                    readBounded(it, 2 * 1024 * 1024).bytes.toString(charset)
                 }
             }
         }
-        loaded.onSuccess { text = it; original = it }
+        loaded.onSuccess { text = it; original = it; error = null }
             .onFailure { error = "This file could not be read as text." }
     }
     Column(Modifier.fillMaxSize()) {
@@ -429,6 +867,25 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer)
             }
+        }
+        // Encoding choice: reloads the file in that charset.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Encoding", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            listOf("UTF-8", "UTF-16", "ISO-8859-1").forEach { enc ->
+                FilterChip(selected = encoding == enc, onClick = {
+                    if (enc == encoding) return@FilterChip
+                    if (dirty) pendingEncoding = enc else encoding = enc
+                }, label = { Text(enc, maxLines = 1, softWrap = false) })
+            }
+        }
+        if (encoding != "UTF-8" && !readOnly) {
+            Text("Saving writes UTF-8 (converts from $encoding).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp))
         }
         when {
             error != null -> Text(error!!, modifier = Modifier.padding(24.dp))
@@ -457,6 +914,39 @@ fun TextPreview(item: FsItem, onSave: (String) -> Unit) {
                 }
             }
         }
+    }
+    if (pendingEncoding != null) {
+        AlertDialog(
+            onDismissRequest = { pendingEncoding = null },
+            title = { Text("Unsaved changes") },
+            text = { Text("Reloading as ${pendingEncoding} will discard your unsaved edits.") },
+            confirmButton = {
+                Button(onClick = {
+                    encoding = pendingEncoding!!; pendingEncoding = null
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Discard & reload") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEncoding = null },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Keep editing") }
+            })
+    }
+    if (showDiscard) {
+        AlertDialog(
+            onDismissRequest = { showDiscard = false },
+            title = { Text("Unsaved changes") },
+            text = { Text("You have unsaved edits. Discard them and go back?") },
+            confirmButton = {
+                Button(onClick = {
+                    showDiscard = false
+                    allowBack = true
+                    (context as? androidx.activity.ComponentActivity)
+                        ?.onBackPressedDispatcher?.onBackPressed()
+                }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscard = false },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("Keep editing") }
+            })
     }
 }
 
@@ -500,6 +990,11 @@ fun VideoPreview(
     var viewRef by remember(item.id) { mutableStateOf<VideoView?>(null) }
     var frames by remember(item.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var framesFailed by remember(item.id) { mutableStateOf(false) }
+    var cues by remember(item.id) { mutableStateOf<List<SrtCue>>(emptyList()) }
+    var subsOn by remember(item.id) { mutableStateOf(true) }
+    LaunchedEffect(item.id) {
+        cues = withContext(Dispatchers.IO) { loadSidecarSubtitles(item) }
+    }
 
     fun applyPlayerSettings(mp: android.media.MediaPlayer) {
         runCatching { mp.isLooping = loop }
@@ -554,6 +1049,11 @@ fun VideoPreview(
     }
     DisposableEffect(item.id) {
         onDispose {
+            viewRef?.let { v ->
+                VideoResume.save(context, item.id,
+                    runCatching { v.currentPosition }.getOrDefault(0),
+                    runCatching { v.duration }.getOrDefault(0))
+            }
             frames.forEach { runCatching { it.recycle() } }
             val activity = context as? android.app.Activity
             runCatching {
@@ -563,6 +1063,7 @@ fun VideoPreview(
         }
     }
     LaunchedEffect(item.id) {
+        var ticks = 0
         while (true) {
             viewRef?.let { v ->
                 positionMs = runCatching { v.currentPosition }.getOrDefault(0)
@@ -571,14 +1072,19 @@ fun VideoPreview(
                         .coerceAtLeast(0)
                 }
                 playing = runCatching { v.isPlaying }.getOrDefault(playing)
+                if (++ticks % 20 == 0 && playing) {
+                    VideoResume.save(context, item.id, positionMs, durationMs)
+                }
             }
             kotlinx.coroutines.delay(250)
         }
     }
 
+    Box(Modifier.fillMaxSize()
+        .background(MaterialTheme.colorScheme.background)) {
     Column(Modifier.fillMaxSize()
         .background(MaterialTheme.colorScheme.background)) {
-        // Top: back left, rotate/orientation right (reference).
+        // Top: back left, more + rotate right.
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             GlassIconButton(FsIcons.Back, "Back", onClick = onBack)
@@ -593,6 +1099,8 @@ fun VideoPreview(
                 Text(formatClock(durationMs), fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            GlassIconButton(FsIcons.More, "More actions",
+                onClick = { showMore = true })
             GlassIconButton(FsIcons.Rotate, "Rotate screen", onClick = {
                 val activity = context as? android.app.Activity
                 runCatching {
@@ -624,10 +1132,19 @@ fun VideoPreview(
                             playerRef = mp
                             durationMs = mp.duration.coerceAtLeast(0)
                             applyPlayerSettings(mp)
+                            val target = VideoResume.resumeTarget(
+                                VideoResume.load(context, item.id), durationMs)
+                            if (target != null) {
+                                seekTo(target); positionMs = target
+                                onMessage("Resumed at ${formatClock(target)}")
+                            }
                             mp.start(); playing = true
                         }
                         setOnCompletionListener {
-                            if (!loop) playing = false
+                            if (!loop) {
+                                playing = false
+                                VideoResume.clear(context, item.id)
+                            }
                         }
                         setOnErrorListener { _, _, _ ->
                             error = "This video's codec is not supported by " +
@@ -650,6 +1167,7 @@ fun VideoPreview(
                         modifier = Modifier.padding(14.dp).size(40.dp))
                 }
             }
+            SubtitleOverlay(cues, positionMs, subsOn)
             error?.let { ErrorBanner(it) }
         }
         // Time + filmstrip scrubber (drag/tap to seek).
@@ -741,34 +1259,20 @@ fun VideoPreview(
                     modifier = Modifier.size(22.dp))
             }
         }
-        // Action bar: share, scissors, heart, trash, more (compact).
-        Row(Modifier.fillMaxWidth().navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .glassTint(RoundedCornerShape(24.dp), GlassTokens.PanelAlpha)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            @Composable fun act(icon: androidx.compose.ui.graphics.vector.ImageVector,
-                                label: String, tint: Color? = null,
-                                onClick: () -> Unit) {
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onClick).padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(icon, contentDescription = label,
-                        tint = tint ?: MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(21.dp))
-                    Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false)
-                }
-            }
-            act(FsIcons.Share, "Share") { onSend() }
-            act(FsIcons.Scissors, "Edit") { showEditor = true }
-            act(if (isFavorite) FsIcons.Heart else FsIcons.HeartBorder,
-                "Favorite",
-                tint = if (isFavorite) Color(0xFFE8322A) else null) {
-                onToggleFavorite() }
-            act(FsIcons.Trash, "Delete",
-                tint = MaterialTheme.colorScheme.error) { onDelete() }
-            act(FsIcons.MoreH, "More") { showMore = true }
-        }
+        Spacer(Modifier.navigationBarsPadding().height(64.dp))
+    }
+    // Right vertical rail (user design 2026-12-30), same as photo
+    // viewer; seek/filmstrip/play/volume above stay untouched.
+    MediaActionRail(
+        isFavorite = isFavorite,
+        onEdit = { showEditor = true },
+        onShare = onSend,
+        onDelete = onDelete,
+        onToggleFavorite = onToggleFavorite,
+        modifier = Modifier.align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 10.dp, bottom = 190.dp),
+    )
     }
     if (showEditor) {
         VideoEditor(item, durationMs, onClose = { showEditor = false },
@@ -816,6 +1320,21 @@ fun VideoPreview(
                         loop = v; VideoSessionPrefs.loop = v
                         playerRef?.let { applyPlayerSettings(it) }
                     }, description = "Loop one video")
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Subtitles", fontSize = 14.sp)
+                        Text(if (cues.isEmpty())
+                                "No .srt file next to this video"
+                            else "Sidecar .srt · ${cues.size} cues",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    GlassSwitch(checked = subsOn && cues.isNotEmpty(),
+                        onCheckedChange = { subsOn = it },
+                        description = "Subtitles")
                 }
                 Row(Modifier.fillMaxWidth().heightIn(min = 50.dp)
                         .clickable { speedExpanded = !speedExpanded }

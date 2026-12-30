@@ -594,9 +594,9 @@ object Trash {
             val r = if (f == null) {
                 OpItemResult(e.name, OpItemStatus.FAILED, "refused — outside the Recycle Bin")
             } else {
-                val outcome = deleteTreeCancellable(f, isCancelled) { freed ->
+                val outcome = deleteTreeCancellable(f, isCancelled, onBytes = { freed ->
                     doneBytes = base + freed; emit(e.name)
-                }
+                })
                 when {
                     outcome.deleted -> { removedIds.add(e.id)
                         OpItemResult(e.name, OpItemStatus.SUCCEEDED) }

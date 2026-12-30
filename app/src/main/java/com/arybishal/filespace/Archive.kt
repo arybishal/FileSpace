@@ -114,7 +114,9 @@ object ArchiveEngine {
                         tmp.outputStream().buffered().use { out ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
-                                if (isCancelled()) throw ArchiveException("Extract cancelled.")
+                                OpPause.awaitWhilePaused(isCancelled)
+                                if (isCancelled() || OpPause.cancelRequested)
+                                    throw ArchiveException("Extract cancelled.")
                                 val n = zip.read(buf); if (n < 0) break
                                 totalBytes += n
                                 if (totalBytes > ZipLimits.MAX_TOTAL_BYTES)
@@ -186,6 +188,7 @@ object ArchiveEngine {
             }
             return n
         }
+        OpPause.awaitWhilePaused(isCancelled)
         val input: InputStream = if (item.id.startsWith("content://"))
             context.contentResolver.openInputStream(Uri.parse(item.id))
                 ?: throw ArchiveException("Could not read \"${item.name}\".")
@@ -197,8 +200,143 @@ object ArchiveEngine {
     }
 }
 
-fun isZipItem(item: FsItem): Boolean =
-    !item.isFolder && item.extension == "zip"
+enum class ArchiveKind { ZIP, TAR, TAR_GZ, GZ, RAR, SEVEN_ZIP, UNKNOWN }
+
+fun archiveKindOf(name: String): ArchiveKind {
+    val n = name.lowercase()
+    return when {
+        n.endsWith(".zip") -> ArchiveKind.ZIP
+        n.endsWith(".tar.gz") || n.endsWith(".tgz") -> ArchiveKind.TAR_GZ
+        n.endsWith(".tar") -> ArchiveKind.TAR
+        n.endsWith(".gz") -> ArchiveKind.GZ
+        n.endsWith(".rar") -> ArchiveKind.RAR
+        n.endsWith(".7z") -> ArchiveKind.SEVEN_ZIP
+        else -> ArchiveKind.UNKNOWN
+    }
+}
+
+fun isArchiveItem(item: FsItem): Boolean =
+    !item.isFolder && archiveKindOf(item.name) != ArchiveKind.UNKNOWN
+
+/**
+ * Historical name kept for App/Browser/Extra callers: true for any
+ * archive FileSpace can open in ArchiveScreen (ZIP/TAR/TAR.GZ/GZ
+ * browse+extract; RAR/7z land on an honest unsupported message —
+ * no fake extraction). Prefer [isArchiveItem] in new code.
+ */
+fun isZipItem(item: FsItem): Boolean = isArchiveItem(item)
+
+fun archiveKindLabel(kind: ArchiveKind): String = when (kind) {
+    ArchiveKind.ZIP -> "ZIP archive"
+    ArchiveKind.TAR -> "TAR archive"
+    ArchiveKind.TAR_GZ -> "TAR.GZ archive"
+    ArchiveKind.GZ -> "GZ file"
+    ArchiveKind.RAR -> "RAR archive"
+    ArchiveKind.SEVEN_ZIP -> "7z archive"
+    ArchiveKind.UNKNOWN -> "Archive"
+}
+
+/** List entries for TAR/TAR.GZ (core parser, gzip auto-detected)
+ *  or a single-entry view for plain .gz. */
+fun listArchiveEntries(kind: ArchiveKind, item: FsItem,
+                       open: () -> InputStream?): List<ZipEntryInfo> =
+    when (kind) {
+        ArchiveKind.ZIP -> ArchiveEngine.listEntries(open)
+        ArchiveKind.TAR, ArchiveKind.TAR_GZ -> {
+            val input = open() ?: throw ArchiveException("Could not open this archive.")
+            val entries = try {
+                listTarEntries(input)
+            } catch (e: Exception) {
+                throw ArchiveException(
+                    "Could not read this TAR archive: ${e.message ?: "damaged or not a TAR file"}")
+            }
+            if (entries.isEmpty()) throw ArchiveException(
+                "No entries found in this TAR archive.")
+            entries.map { ZipEntryInfo(it.name, it.size, it.size, it.isDirectory) }
+        }
+        ArchiveKind.GZ -> listOf(ZipEntryInfo(
+            item.name.removeSuffix(".gz").removeSuffix(".GZ")
+                .ifBlank { "extracted" },
+            -1, item.size ?: -1, false))
+        else -> throw ArchiveException(unsupportedArchiveMessage(kind))
+    }
+
+fun unsupportedArchiveMessage(kind: ArchiveKind): String = when (kind) {
+    ArchiveKind.RAR ->
+        "RAR archives are not supported yet — FileSpace cannot list or " +
+            "extract .rar files. Use Open with another app, or re-pack " +
+            "the files as ZIP/TAR."
+    ArchiveKind.SEVEN_ZIP ->
+        "7z archives are not supported yet — FileSpace cannot list or " +
+            "extract .7z files. Use Open with another app, or re-pack " +
+            "the files as ZIP/TAR."
+    else -> "This archive type is not supported."
+}
+
+/** Extract TAR/TAR.GZ via the core parser, or decompress a plain
+ *  .gz to one file. Returns files written. Selected-entry extract
+ *  is ZIP-only (core TAR extraction is whole-archive). */
+fun extractArchive(kind: ArchiveKind, item: FsItem,
+                   open: () -> InputStream?, destDir: File,
+                   onProgress: (Int, Int) -> Unit = { _, _ -> },
+                   isCancelled: () -> Boolean = { false },
+                   onlyNames: Set<String>? = null): Int =
+    when (kind) {
+        ArchiveKind.ZIP -> ArchiveEngine.extract(
+            open, destDir, onProgress, isCancelled, onlyNames)
+        ArchiveKind.TAR, ArchiveKind.TAR_GZ -> {
+            val input = open() ?: throw ArchiveException("Could not open this archive.")
+            try {
+                extractTar(input, destDir, onProgress) {
+                    isCancelled() || OpPause.cancelRequested
+                }.written
+            } catch (e: ArchiveException) {
+                throw e
+            } catch (e: Exception) {
+                throw ArchiveException(e.message ?: "Extract failed.")
+            }
+        }
+        ArchiveKind.GZ -> extractGzip(item, open, destDir, isCancelled)
+        else -> throw ArchiveException(unsupportedArchiveMessage(kind))
+    }
+
+private fun extractGzip(item: FsItem, open: () -> InputStream?, destDir: File,
+                        isCancelled: () -> Boolean): Int {
+    destDir.mkdirs()
+    val outName = item.name.removeSuffix(".gz").removeSuffix(".GZ")
+        .ifBlank { "extracted" }
+    var outFile = File(destDir, outName)
+    if (outFile.exists()) {
+        val existing = destDir.list()?.toSet() ?: emptySet()
+        outFile = File(destDir, keepBothName(outName, existing))
+    }
+    val input = open() ?: throw ArchiveException("Could not open this GZ file.")
+    val tmp = File(destDir, ".filespace-extract-${System.nanoTime()}")
+    var total = 0L
+    try {
+        java.util.zip.GZIPInputStream(input.buffered()).use { gz ->
+            tmp.outputStream().buffered().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    OpPause.awaitWhilePaused(isCancelled)
+                    if (isCancelled() || OpPause.cancelRequested)
+                        throw ArchiveException("Extract cancelled.")
+                    val n = gz.read(buf); if (n < 0) break
+                    total += n
+                    if (total > ZipLimits.MAX_TOTAL_BYTES) throw ArchiveException(
+                        "Extracted size passed the safety limit — stopped (archive bomb protection).")
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        if (!tmp.renameTo(outFile)) { tmp.copyTo(outFile, overwrite = false); tmp.delete() }
+        return 1
+    } catch (e: Exception) {
+        tmp.delete()
+        if (e is ArchiveException) throw e
+        throw ArchiveException("Could not decompress this GZ file: ${e.message ?: "damaged"}")
+    }
+}
 
 /** Archive viewer: entries + Extract here / Extract to folder. */
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -212,21 +350,36 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
     var cancelled by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     val sel = rememberSelectionState()
+    val kind = archiveKindOf(item.name)
+    val unsupported = kind == ArchiveKind.RAR || kind == ArchiveKind.SEVEN_ZIP
 
     fun openStream(): InputStream? = if (item.id.startsWith("content://"))
         context.contentResolver.openInputStream(Uri.parse(item.id))
     else runCatching { File(item.id).inputStream() }.getOrNull()
 
     LaunchedEffect(item.id) {
+        if (unsupported) {
+            error = unsupportedArchiveMessage(kind)
+            return@LaunchedEffect
+        }
         withContext(Dispatchers.IO) {
-            runCatching { ArchiveEngine.listEntries { openStream() } }
+            runCatching { listArchiveEntries(kind, item) { openStream() } }
                 .onSuccess { entries = it }
-                .onFailure { error = it.message ?: "Could not read this ZIP." }
+                .onFailure { error = it.message ?: "Could not read this archive." }
         }
     }
 
+    fun archiveBaseName(): String {
+        var base = item.name
+        for (suffix in listOf(".tar.gz", ".tgz", ".tar", ".zip", ".gz",
+                ".TAR.GZ", ".TGZ", ".TAR", ".ZIP", ".GZ")) {
+            if (base.endsWith(suffix)) { base = base.removeSuffix(suffix); break }
+        }
+        return base.ifBlank { "Extracted" }
+    }
+
     fun defaultDest(): File {
-        val base = item.name.removeSuffix(".zip").removeSuffix(".ZIP")
+        val base = archiveBaseName()
         return if (!item.id.startsWith("content://"))
             File(File(item.id).parentFile, base)
         else File(Environment.getExternalStoragePublicDirectory(
@@ -238,9 +391,11 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
         state.scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    ArchiveEngine.extract({ openStream() }, dest,
+                    extractArchive(kind, item, { openStream() }, dest,
                         onProgress = { done, total ->
-                            progress = "Extracting $done of $total…" },
+                            progress = if (total > 0)
+                                "Extracting $done of $total…"
+                            else "Extracting $done…" },
                         isCancelled = { cancelled }, onlyNames = only)
                 }
             }
@@ -268,15 +423,17 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar(item.name, subtitle = entries?.let {
             "${it.size} entries · ${formatSize(it.sumOf { e -> e.size.coerceAtLeast(0) })}"
-        } ?: "ZIP archive", onBack = state.goBack)
+        } ?: archiveKindLabel(kind), onBack = state.goBack)
         when {
-            error != null -> EmptyState("Cannot open ZIP", error!!)
+            error != null -> EmptyState(
+                if (unsupported) "Not supported yet" else "Cannot open archive",
+                error!!)
             entries == null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                 CircularProgressIndicator()
             }
             else -> {
                 val list = entries!!
-                zipBombProblem(list)?.let { problem ->
+                if (kind == ArchiveKind.ZIP) zipBombProblem(list)?.let { problem ->
                     Text(problem, color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
@@ -305,7 +462,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
                             Text(e.name, fontSize = 14.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
-                            Text(if (e.isDir) "" else formatSize(e.size),
+                            Text(if (e.isDir || e.size < 0) "" else formatSize(e.size),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -322,10 +479,15 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
                 TextButton(onClick = { cancelled = true }) { Text("Cancel") }
             }
         }
-        // Front actions, thumb reachable.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        // Front actions, thumb reachable. Hidden for RAR/7z —
+        // honest unsupported, no fake extract button.
+        if (!unsupported) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = {
+                if (sel.active && kind != ArchiveKind.ZIP) {
+                    state.snackbar(
+                        "Selected-entry extract is ZIP-only — extracting the whole archive")
+                }
                 runExtract(defaultDest(),
                     if (sel.active) sel.ids else null)
             }, enabled = !busy && entries != null,
@@ -344,8 +506,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
     }
 
     if (showFolderDialog) {
-        var folderName by remember {
-            mutableStateOf(item.name.removeSuffix(".zip").removeSuffix(".ZIP")) }
+        var folderName by remember { mutableStateOf(archiveBaseName()) }
         AlertDialog(
             onDismissRequest = { showFolderDialog = false },
             title = { Text("Extract to folder") },

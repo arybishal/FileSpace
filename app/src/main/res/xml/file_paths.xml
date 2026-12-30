@@ -17,4 +17,6 @@
     <external-files-path name="external_updates" path="updates/" />
     <!-- Update APK fallback when external files dir is unavailable. -->
     <files-path name="internal_updates" path="updates/" />
+    <!-- EXIF-stripped share copies (v0.4.0). -->
+    <cache-path name="shared" path="shared/" />
 </paths>

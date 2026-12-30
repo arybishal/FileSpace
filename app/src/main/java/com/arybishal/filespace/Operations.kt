@@ -127,12 +127,15 @@ fun deleteTreeCancellable(
     file: File,
     isCancelled: () -> Boolean = { false },
     onBytes: (Long) -> Unit = {},
+    isPaused: () -> Boolean = { OpPause.paused },
 ): DeleteOutcome {
     if (!file.exists()) return DeleteOutcome(true, false, 0)
     var freed = 0L
     var cancelled = false
     fun walk(f: File): Boolean {
-        if (isCancelled()) { cancelled = true; return false }
+        OpPause.awaitWhilePaused(isCancelled)
+        if (isCancelled() || OpPause.cancelRequested) {
+            cancelled = true; return false }
         if (f.isDirectory) {
             val kids = runCatching { f.listFiles() }.getOrNull() ?: emptyArray()
             var allGone = true

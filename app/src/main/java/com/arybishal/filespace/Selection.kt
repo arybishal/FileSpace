@@ -7,6 +7,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -32,28 +35,59 @@ class SelectionState {
     var ids by mutableStateOf<Set<String>>(emptySet())
         private set
     private var anchorId: String? = null
-    val active: Boolean get() = ids.isNotEmpty()
+    var mode by mutableStateOf(false)
+        private set
+    val active: Boolean get() = mode || ids.isNotEmpty()
+    fun startMode() { mode = true }
     fun isSelected(id: String) = id in ids
     fun toggle(id: String) {
         ids = if (id in ids) ids - id else ids + id
         if (ids.isEmpty()) anchorId = null
+        mode = true
     }
     /** First long-press starts + anchors; a later long-press on
      *  another row range-selects anchor..target in list order. */
     fun longPress(id: String, orderedIds: List<String>) {
+        mode = true
         ids = if (ids.isEmpty() || anchorId == null) {
             anchorId = id; ids + id
         } else ids + rangeSelectionIds(orderedIds, anchorId, id)
     }
-    fun selectAll(orderedIds: List<String>) { ids = orderedIds.toSet() }
-    fun clear() { ids = emptySet(); anchorId = null }
+    fun selectAll(orderedIds: List<String>) { mode = true; ids = orderedIds.toSet() }
+    /** Invert within the visible list: selected becomes unselected and
+     *  vice versa. Stays in selection mode even when the result is
+     *  empty, so the selection bar does not vanish under the user. */
+    fun invert(orderedIds: List<String>) {
+        mode = true
+        ids = orderedIds.toSet() - ids
+        anchorId = null
+    }
+    /** Restore saved state (rotation/process death via the saver). */
+    fun restoreState(savedIds: Collection<String>, savedMode: Boolean) {
+        ids = savedIds.toSet()
+        mode = savedMode
+        anchorId = null
+    }
+    fun clear() { ids = emptySet(); anchorId = null; mode = false }
     fun retain(validIds: Set<String>) {
         if (ids.any { it !in validIds }) ids = ids.intersect(validIds)
     }
 }
 
+/** Saver persisting selected ids + mode across rotation/process death. */
+val SelectionStateSaver: Saver<SelectionState, Any> = listSaver(
+    save = { listOf(ArrayList(it.ids), it.mode) },
+    restore = { saved ->
+        @Suppress("UNCHECKED_CAST")
+        SelectionState().apply {
+            restoreState(saved[0] as List<String>, saved[1] as Boolean)
+        }
+    },
+)
+
 @Composable
-fun rememberSelectionState(): SelectionState = remember { SelectionState() }
+fun rememberSelectionState(): SelectionState =
+    rememberSaveable(saver = SelectionStateSaver) { SelectionState() }
 
 /** Compact selection header: count + total size, Select all front,
  *  clear. Shown on every surface while selecting. */
@@ -104,25 +138,28 @@ fun SelectionActions(state: AppState, sel: SelectionState,
     var compressItems by remember { mutableStateOf<List<FsItem>?>(null) }
     var propertiesItem by remember { mutableStateOf<FsItem?>(null) }
     var destFor by remember { mutableStateOf<Pair<List<FsItem>, Boolean>?>(null) }
+    var batchItems by remember { mutableStateOf<List<FsItem>?>(null) }
+    var hideItems by remember { mutableStateOf<List<FsItem>?>(null) }
+    var apkItem by remember { mutableStateOf<FsItem?>(null) }
     BackHandler(enabled = sel.active && !showMore && deleteItems == null &&
         renameItem == null && compressItems == null && destFor == null) {
         sel.clear()
     }
     AnimatedBottomBar(visible = sel.active) {
         BottomActionBar(leadingText = "${sel.ids.size}", actions = listOf(
-            BottomAction(FsIcons.Share, "Share", enabled = allowShare) {
+            BottomAction(FsIcons.Share, "Share", enabled = allowShare && selectedItems.isNotEmpty()) {
                 runCatching { shareItemsPublic(context, selectedItems) }
                     .onFailure { state.snackbar("Share failed: ${it.message}") }
             },
-            BottomAction(FsIcons.Copy, "Copy to") {
+            BottomAction(FsIcons.Copy, "Copy to", enabled = selectedItems.isNotEmpty()) {
                 destFor = selectedItems to false
             },
-            BottomAction(FsIcons.Move, "Move to") {
+            BottomAction(FsIcons.Move, "Move to", enabled = selectedItems.isNotEmpty()) {
                 destFor = selectedItems to true
             },
             BottomAction(FsIcons.Trash, "Delete", destructive = true,
-                enabled = allowDelete) { deleteItems = selectedItems },
-            BottomAction(FsIcons.MoreH, "More") { showMore = true },
+                enabled = allowDelete && selectedItems.isNotEmpty()) { deleteItems = selectedItems },
+            BottomAction(FsIcons.MoreH, "More", enabled = selectedItems.isNotEmpty()) { showMore = true },
         ))
     }
     if (showMore && selectedItems.isNotEmpty()) {
@@ -136,6 +173,19 @@ fun SelectionActions(state: AppState, sel: SelectionState,
                 ActionRow(FsIcons.SelectAll, "Select all") {
                     showMore = false; sel.selectAll(orderedIds)
                 }
+                ActionRow(FsIcons.SelectAll, "Invert selection") {
+                    showMore = false; sel.invert(orderedIds)
+                }
+                if (selectedItems.size > 1) ActionRow(FsIcons.Edit, "Batch rename") {
+                    showMore = false; batchItems = selectedItems
+                }
+                ActionRow(FsIcons.Eye, "Hide / unhide") {
+                    showMore = false; hideItems = selectedItems
+                }
+                if (single != null && single.kind == FileKind.APK)
+                    ActionRow(FsIcons.Android, "APK info") {
+                        showMore = false; apkItem = single
+                    }
                 ActionRow(FsIcons.Copy, "Copy (then Paste in a folder)") {
                     showMore = false
                     state.clipboard = selectedItems; state.clipboardMove = false
@@ -200,6 +250,20 @@ fun SelectionActions(state: AppState, sel: SelectionState,
             onDone = { compressItems = null; sel.clear(); onChanged() })
     }
     propertiesItem?.let { PropertiesSheet(state, it) { propertiesItem = null } }
+    batchItems?.let { items ->
+        BatchRenameDialog(state, items,
+            onDismiss = { batchItems = null },
+            onDone = { batchItems = null; sel.clear(); onChanged() })
+    }
+    hideItems?.let { items ->
+        HideUnhideDialog(state, items,
+            onDismiss = { hideItems = null },
+            onDone = { hideItems = null; sel.clear(); onChanged() })
+    }
+    apkItem?.let { item ->
+        ApkInfoDialog(item, onDismiss = { apkItem = null },
+            onInstall = { apkItem = null; state.installApk(item) })
+    }
 }
 
 /**

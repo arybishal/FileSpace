@@ -25,6 +25,13 @@ data class AppSettings(
     val glassEnabled: Boolean = true,
     val glassIntensity: Float = 1f,
     val lastUpdateCheck: Long = 0,
+    // v0.4.0: UI language "EN"/"NE" (see L10n), recycle-bin retention
+    // in days (0 = keep until manually emptied), app-lock PIN gate,
+    // dual-pane browsing on wide screens.
+    val language: String = "EN",
+    val binRetentionDays: Int = 7,
+    val appLockEnabled: Boolean = false,
+    val dualPane: Boolean = false,
 )
 
 /**
@@ -56,7 +63,14 @@ class Store(context: Context) {
         glassEnabled = prefs.getBoolean("glassEnabled", true),
         glassIntensity = clampGlassIntensity(prefs.getFloat("glassIntensity", 1f)),
         lastUpdateCheck = prefs.getLong("lastCheck", 0),
+        language = normalizeLanguage(prefs.getString("language", "EN")),
+        binRetentionDays = prefs.getInt("binRetentionDays", 7).coerceIn(0, 365),
+        appLockEnabled = prefs.getBoolean("appLockEnabled", false),
+        dualPane = prefs.getBoolean("dualPane", false),
     )
+
+    private fun normalizeLanguage(raw: String?): String =
+        if (raw?.trim()?.uppercase() == "NE") "NE" else "EN"
 
     fun initialSettings(): AppSettings = readSettings()
 
@@ -64,7 +78,11 @@ class Store(context: Context) {
     val settings: Flow<AppSettings> = settingsFlow
 
     suspend fun update(transform: (AppSettings) -> AppSettings, current: AppSettings) {
-        val s = transform(current)
+        val transformed = transform(current)
+        val s = transformed.copy(
+            language = normalizeLanguage(transformed.language),
+            binRetentionDays = transformed.binRetentionDays.coerceIn(0, 365),
+        )
         prefs.edit()
             .putString("theme", s.themeMode.name).putBoolean("amoled", s.amoled)
             .putBoolean("dynamic", s.dynamicColor).putBoolean("compact", s.compactRows)
@@ -77,6 +95,10 @@ class Store(context: Context) {
             .putBoolean("glassEnabled", s.glassEnabled)
             .putFloat("glassIntensity", clampGlassIntensity(s.glassIntensity))
             .putLong("lastCheck", s.lastUpdateCheck)
+            .putString("language", s.language)
+            .putInt("binRetentionDays", s.binRetentionDays)
+            .putBoolean("appLockEnabled", s.appLockEnabled)
+            .putBoolean("dualPane", s.dualPane)
             .apply()
         settingsFlow.value = s
     }

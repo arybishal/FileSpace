@@ -124,9 +124,22 @@ fun VideoEditor(item: FsItem, durationMs: Int,
             TextButton(onClick = { if (!saving) save() }) {
                 Text(if (saving) "Saving…" else "Save", fontSize = 13.sp)
             }
-            IconButton(onClick = {}, modifier = Modifier.size(40.dp)) {
-                Icon(FsIcons.More, contentDescription = "More", tint = Color.White,
-                    modifier = Modifier.size(20.dp))
+            var moreOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { moreOpen = true },
+                    modifier = Modifier.size(40.dp)) {
+                    Icon(FsIcons.More, contentDescription = "More",
+                        tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                DropdownMenu(expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false }) {
+                    DropdownMenuItem(text = { Text("Reset trim") },
+                        onClick = { moreOpen = false
+                            startFrac = 0f; endFrac = 1f })
+                    DropdownMenuItem(
+                        text = { Text(if (mute) "Unmute export" else "Mute export") },
+                        onClick = { moreOpen = false; mute = !mute })
+                }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {

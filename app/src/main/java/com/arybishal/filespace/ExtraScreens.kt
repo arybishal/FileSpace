@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +111,8 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
                         color = MaterialTheme.colorScheme.outlineVariant)
                     menuRow("Cloud", Route.Cloud)
                     menuRow("Recycle Bin", Route.RecycleBin)
+                    menuRow(tr(state.settings.language, "Vault", "Vault"),
+                        Route.Vault)
                 }
             }
         }
@@ -246,6 +249,26 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
     // MediaStore-owned items: system delete-consent flow (API 30+).
     var pendingMedia by remember { mutableStateOf<List<FsItem>>(emptyList()) }
     var pendingResults by remember { mutableStateOf<List<OpItemResult>>(emptyList()) }
+    var pendingTrashed by remember { mutableStateOf<List<TrashEntry>>(emptyList()) }
+    fun offerUndo(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
+        state.snackbarWithAction(
+            "Moved ${entries.size} item(s) to Recycle Bin", "Undo") {
+            state.scope.launch {
+                val restored = withContext(Dispatchers.IO) {
+                    entries.count {
+                        Trash.restore(context, it, ConflictAction.KEEP_BOTH) ==
+                            Trash.RestoreResult.RESTORED
+                    }
+                }
+                state.snackbar(if (restored == entries.size)
+                    "Restored $restored item(s)"
+                else "Restored $restored of ${entries.size} item(s) — " +
+                    "the rest are still in the Recycle Bin")
+                state.resumeTick++
+            }
+        }
+    }
     val deleteRequestLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val done = result.resultCode == Activity.RESULT_OK
@@ -258,9 +281,12 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
             withContext(Dispatchers.IO) { mediaResults.forEach { state.journalItemResult(it) } }
             state.finishOperation(
                 OpReport("Delete", pendingResults + mediaResults),
-                "Deleted ${pendingMedia.size} item(s) permanently")
+                "Deleted ${pendingMedia.size} item(s) permanently",
+                suppressSnackbar = pendingTrashed.isNotEmpty())
+            offerUndo(pendingTrashed)
         }
         pendingMedia = emptyList(); pendingResults = emptyList()
+        pendingTrashed = emptyList()
         items.forEach { state.invalidateItemCaches(it.id) }
         onDone()
     }
@@ -275,6 +301,7 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
         busy = true
         state.scope.launch {
             val results = mutableListOf<OpItemResult>()
+            val trashedEntries = mutableListOf<TrashEntry>()
             val notes = mutableListOf<String>()
             var cancelled = false
             withContext(Dispatchers.IO) {
@@ -301,7 +328,8 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
                         onBytes = { n -> doneBytes = base + n; emit(item.name) })
                     val r = when {
                         entry != null -> OpItemResult(item.name, OpItemStatus.SUCCEEDED,
-                            "in Recycle Bin — permanently deleted after 7 days")
+                            "in Recycle Bin — kept " +
+                            binRetentionLabel(state.settings.binRetentionDays))
                         state.opCancelRequested -> {
                             cancelled = true
                             OpItemResult(item.name, OpItemStatus.CANCELLED,
@@ -310,7 +338,10 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
                         else -> OpItemResult(item.name, OpItemStatus.FAILED,
                             "could not move to Recycle Bin — left untouched")
                     }
-                    if (entry != null) doneBytes = base + entry.size
+                    if (entry != null) {
+                        doneBytes = base + entry.size
+                        trashedEntries.add(entry)
+                    }
                     results.add(r); state.journalItemResult(r); itemsDone++; emit(item.name)
                 }
                 val pathPermanent = permanent.filterNot { it.id.startsWith("content://") }
@@ -327,6 +358,7 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
             val media = permanent.filter { it.id.startsWith("content://") }
             if (media.isNotEmpty() && Build.VERSION.SDK_INT >= 30 && !state.opCancelRequested) {
                 pendingMedia = media; pendingResults = results
+                pendingTrashed = trashedEntries.toList()
                 val pending = runCatching {
                     MediaStore.createDeleteRequest(
                         context.contentResolver, media.map { Uri.parse(it.id) })
@@ -362,11 +394,16 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
             val trashed = results.count {
                 it.status == OpItemStatus.SUCCEEDED && it.reason?.startsWith("in Recycle") == true }
             items.forEach { state.invalidateItemCaches(it.id) }
+            val report = OpReport("Delete", results, notes, cancelled)
             state.finishOperation(
-                OpReport("Delete", results, notes, cancelled),
+                report,
                 if (trashed > 0 && trashed == results.size)
-                    "Moved $trashed item(s) to Recycle Bin — permanently deleted after 7 days"
-                else "Deleted ${results.count { it.status == OpItemStatus.SUCCEEDED }} item(s)")
+                    "Moved $trashed item(s) to Recycle Bin — kept " +
+                        binRetentionLabel(state.settings.binRetentionDays)
+                else "Deleted ${results.count { it.status == OpItemStatus.SUCCEEDED }} item(s)",
+                suppressSnackbar = trashedEntries.isNotEmpty() &&
+                    !report.needsReport)
+            if (!report.needsReport) offerUndo(trashedEntries.toList())
             onDone()
         }
     }
@@ -384,8 +421,9 @@ fun DeleteItemsDialog(state: AppState, items: List<FsItem>, onDismiss: () -> Uni
             Column {
                 if (trashable.isNotEmpty()) Text(
                     "${trashable.size} item(s) will move to the Recycle Bin and be " +
-                    "permanently deleted after 7 days. You can restore them from the bin " +
-                    "until then.",
+                    "kept ${binRetentionLabel(state.settings.binRetentionDays)}. " +
+                    "You can restore them from the bin until then, or tap Undo " +
+                    "right after deleting.",
                     style = MaterialTheme.typography.bodyMedium)
                 if (permanent.isNotEmpty()) {
                     if (trashable.isNotEmpty()) Spacer(Modifier.height(10.dp))
@@ -480,6 +518,7 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
     var showProperties by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var compressOpen by remember { mutableStateOf(false) }
+    var hideOpen by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text(item.name, style = MaterialTheme.typography.titleMedium,
@@ -523,6 +562,13 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
             }
             ActionRow(FsIcons.Archive, "Compress to ZIP") { compressOpen = true }
             ActionRow(FsIcons.Edit, "Rename") { renameOpen = true }
+            ActionRow(FsIcons.Eye,
+                if (item.name.startsWith(".")) "Unhide" else "Hide") {
+                hideOpen = true
+            }
+            ActionRow(FsIcons.Plus, "Add to home screen") {
+                onDismiss(); addHomeShortcut(state, item)
+            }
             ActionRow(FsIcons.Info, "Properties") { showProperties = true }
             HorizontalDivider()
             ActionRow(FsIcons.Trash,
@@ -543,6 +589,11 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
             onDismiss = { compressOpen = false },
             onDone = { compressOpen = false; onDismiss(); onChanged() })
     }
+    if (hideOpen) {
+        HideUnhideDialog(state, listOf(item),
+            onDismiss = { hideOpen = false },
+            onDone = { hideOpen = false; onDismiss(); onChanged() })
+    }
     if (showProperties) PropertiesSheet(state, item) { showProperties = false }
     if (confirmDelete) {
         DeleteItemsDialog(state, listOf(item),
@@ -553,6 +604,7 @@ fun ItemActionSheet(state: AppState, item: FsItem, siblings: List<FsItem>,
 
 // ---------- Recent tab (Home): newest device files first ----------
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecentHomeScreen(state: AppState) {
     val context = LocalContext.current
@@ -562,6 +614,7 @@ fun RecentHomeScreen(state: AppState) {
     var binSize by remember { mutableStateOf(0L) }
     var mediaGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
     val sel = rememberSelectionState()
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) {
@@ -583,13 +636,21 @@ fun RecentHomeScreen(state: AppState) {
     }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        ReferenceHeader(state, "Recent") { state.openRoute(Route.Settings) }
+        ReferenceHeader(state, tr(state.settings.language, "Recent", "Recent")) { state.openRoute(Route.Settings) }
         SelectionHeader(sel, (recent ?: emptyList()).filter { sel.isSelected(it.id) },
             (recent ?: emptyList()).map { it.id })
         val recentLs = state.listState("recent-home")
         TrackScrollAnchor(state, "recent-home", recentLs,
             (recent ?: emptyList()).map { it.id },
             headerCount = if (mediaGranted) 2 else 3)
+        PullToRefreshBox(isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true; state.resumeTick++
+                state.scope.launch {
+                    kotlinx.coroutines.delay(700); refreshing = false
+                }
+            },
+            modifier = Modifier.weight(1f)) {
         LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 132.dp)) {
             item {
                 val main = volumes.firstOrNull()
@@ -674,8 +735,10 @@ fun RecentHomeScreen(state: AppState) {
             item { SectionHeader("Recycle Bin") }
             item {
                 SettingsRow(FsIcons.Trash, "Recycle Bin",
-                    if (binCount == 0) "Empty — deleted files stay here for 7 days"
-                    else "$binCount item(s) · ${formatSize(binSize)} · auto-deleted after 7 days",
+                    if (binCount == 0) "Empty — deleted files stay here " +
+                        binRetentionLabel(state.settings.binRetentionDays)
+                    else "$binCount item(s) · ${formatSize(binSize)} · kept " +
+                        binRetentionLabel(state.settings.binRetentionDays),
                     onClick = { state.openRoute(Route.RecycleBin) })
             }
             if (state.bookmarks.isNotEmpty()) {
@@ -702,6 +765,7 @@ fun RecentHomeScreen(state: AppState) {
                         })
                 }
             }
+        }
         }
     }
     Box(Modifier.align(Alignment.BottomCenter)) {
@@ -794,13 +858,16 @@ fun BrowseScreen(state: AppState) {
     var showNewFolder by remember { mutableStateOf(false) }
     val sel = rememberSelectionState()
     var actionItem by remember { mutableStateOf<FsItem?>(null) }
-    var sortKey by remember { mutableStateOf(SortKey.NAME) }
-    var ascending by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) {
         mediaGranted = hasMediaPermission(context)
     }
     val internalRoot = remember { FileEngine.internalRoot() }
+    // Per-folder prefs for the internal root (same store Browser uses).
+    val rootPrefs = state.prefsFor(internalRoot.absolutePath)
+    val sortKey = rootPrefs.sortKey
+    val ascending = rootPrefs.ascending
     LaunchedEffect(state.resumeTick, mediaGranted, sortKey, ascending) {
         withContext(Dispatchers.IO) {
             counts = FileEngine.categories.associate {
@@ -848,12 +915,20 @@ fun BrowseScreen(state: AppState) {
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        ReferenceHeader(state, "Browse") { showSortSheet = true }
+        ReferenceHeader(state, tr(state.settings.language, "Browse", "Browse")) { showSortSheet = true }
         SelectionHeader(sel, (rootItems ?: emptyList()).filter { sel.isSelected(it.id) },
             (rootItems ?: emptyList()).map { it.id })
         val browseLs = state.listState("browse")
         TrackScrollAnchor(state, "browse", browseLs,
             (rootItems ?: emptyList()).map { it.id }, headerCount = 3)
+        PullToRefreshBox(isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true; state.resumeTick++
+                state.scope.launch {
+                    kotlinx.coroutines.delay(700); refreshing = false
+                }
+            },
+            modifier = Modifier.weight(1f)) {
         LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 132.dp)) {
             item {
                 SectionHeader("Type", if (expanded) "Less" else "More") { expanded = !expanded }
@@ -965,6 +1040,9 @@ fun BrowseScreen(state: AppState) {
                     Text("Add USB / OTG / SD storage")
                 }
             }
+            if (state.places().any { it.removable || it.kind == PlaceKind.SAF }) {
+                item { RemovableGuidanceText() }
+            }
             item {
                 // No access card here (asked once at setup; Settings shows
                 // status). Only the compact SAF app-folder entry remains.
@@ -979,8 +1057,10 @@ fun BrowseScreen(state: AppState) {
             item { SectionHeader("Recycle Bin") }
             item {
                 SettingsRow(FsIcons.Trash, "Recycle Bin",
-                    if (binCount == 0) "Empty — deleted files stay here for 7 days"
-                    else "$binCount item(s) · auto-deleted after 7 days",
+                    if (binCount == 0) "Empty — deleted files stay here " +
+                        binRetentionLabel(state.settings.binRetentionDays)
+                    else "$binCount item(s) · kept " +
+                        binRetentionLabel(state.settings.binRetentionDays),
                     onClick = { state.openRoute(Route.RecycleBin) })
             }
             if (state.bookmarks.isNotEmpty()) {
@@ -999,6 +1079,7 @@ fun BrowseScreen(state: AppState) {
                         })
                 }
             }
+        }
         }
     }
     Box(Modifier.align(Alignment.BottomCenter)) {
@@ -1026,7 +1107,10 @@ fun BrowseScreen(state: AppState) {
                     ActionRow(
                         if (sortKey == pair.first && ascending == pair.second)
                             FsIcons.Check else FsIcons.Sort, label) {
-                        sortKey = pair.first; ascending = pair.second; showSortSheet = false
+                        state.savePrefs(internalRoot.absolutePath,
+                            rootPrefs.copy(sortKey = pair.first,
+                                ascending = pair.second))
+                        showSortSheet = false
                     }
                 }
                 HorizontalDivider()
@@ -1093,7 +1177,7 @@ fun RecycleBinScreen(state: AppState) {
         state.scope.launch {
             entries = withContext(Dispatchers.IO) {
                 Trash.recoverOrphans(context)
-                Trash.purgeExpired(context) // purge on bin open
+                purgeBinWithRetention(context, state.settings.binRetentionDays)
                 // binDir does mkdirs/.nomedia IO: resolved here once,
                 // never per bin row in composition (Batch C).
                 binDirPath = Trash.binDir(context).absolutePath
@@ -1196,7 +1280,8 @@ fun RecycleBinScreen(state: AppState) {
     Column(Modifier.fillMaxSize()) {
         PushedTopBar("Recycle Bin",
             subtitle = list?.let {
-                "${it.size} item(s) · ${formatSize(it.sumOf { e -> e.size })} · auto-delete after 7 days"
+                "${it.size} item(s) · ${formatSize(it.sumOf { e -> e.size })} · kept " +
+                    binRetentionLabel(state.settings.binRetentionDays)
             },
             onBack = state.goBack)
         if (selection.isNotEmpty() && list != null) {
@@ -1225,8 +1310,10 @@ fun RecycleBinScreen(state: AppState) {
                 CircularProgressIndicator()
             }
             list.isEmpty() -> EmptyState("Recycle Bin is empty",
-                "Files you delete in FileSpace stay here for 7 days, then are " +
-                "permanently deleted automatically. Uninstalling FileSpace also " +
+                "Files you delete in FileSpace stay here " +
+                binRetentionLabel(state.settings.binRetentionDays) +
+                ", then are permanently deleted automatically (unless kept " +
+                "until emptied). Uninstalling FileSpace also " +
                 "removes the bin.")
             else -> LazyColumn(state = state.listState("recycle-bin"), modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(list, key = { it.id }) { entry ->
@@ -1242,7 +1329,9 @@ fun RecycleBinScreen(state: AppState) {
                             selectionMode = selection.isNotEmpty(),
                             compact = state.settings.compactRows, showThumb = false,
                             locationLine = "From ${entry.originalLabel} · " +
-                                "${entry.daysRemaining(System.currentTimeMillis())} day(s) left",
+                                if (state.settings.binRetentionDays <= 0)
+                                    "kept until bin is emptied"
+                                else "${binDaysRemaining(entry, state.settings.binRetentionDays)} day(s) left",
                             onTap = {
                                 selection = if (selection.isEmpty()) setOf(entry.id)
                                     else if (entry.id in selection) selection - entry.id
@@ -1392,7 +1481,10 @@ fun GalleryScreen(state: AppState) {
     val context = LocalContext.current
     var items by remember { mutableStateOf<List<FsItem>?>(null) }
     var album by remember { mutableStateOf<String?>(null) }
-    var section by remember { mutableStateOf(0) } // 0 Photos, 1 Albums
+    var section by remember { mutableStateOf(0) } // 0 Photos, 1 Albums, 2 Timeline
+    var refreshing by remember { mutableStateOf(false) }
+    var showBatchRename by remember { mutableStateOf(false) }
+    var showHide by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
     var anchorId by remember { mutableStateOf<String?>(null) }
@@ -1465,7 +1557,7 @@ fun GalleryScreen(state: AppState) {
                 }
             }
         } else {
-            ReferenceHeader(state, album ?: "Gallery") { state.openRoute(Route.Settings) }
+            ReferenceHeader(state, album ?: tr(state.settings.language, "Gallery", "Gallery")) { state.openRoute(Route.Settings) }
         }
         if (album != null && selection.isEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -1480,10 +1572,10 @@ fun GalleryScreen(state: AppState) {
             var dragFrac by remember { mutableStateOf<Float?>(null) }
             val indicator by animateFloatAsState(
                 targetValue = dragFrac?.let {
-                    (it * 2 - 0.5f).coerceIn(0f, 1f) } ?: section.toFloat(),
+                    (it * 3 - 0.5f).coerceIn(0f, 2f) } ?: section.toFloat(),
                 animationSpec = androidx.compose.animation.core.spring(
                     dampingRatio = 0.8f, stiffness = 500f), label = "gallerySeg")
-            Box(Modifier.fillMaxWidth().padding(horizontal = 64.dp, vertical = 6.dp)
+            Box(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 6.dp)
                     .heightIn(min = 44.dp)
                     .glassTint(RoundedCornerShape(999.dp), GlassTokens.PanelAlpha)
                     .clip(RoundedCornerShape(999.dp))
@@ -1494,20 +1586,22 @@ fun GalleryScreen(state: AppState) {
                                 change.consume()
                                 dragFrac = change.position.x / size.width.toFloat() },
                             onDragEnd = {
-                                dragFrac?.let { section = tabIndexForFraction(it, 2) }
+                                dragFrac?.let { section = tabIndexForFraction(it, 3) }
                                 dragFrac = null },
                             onDragCancel = { dragFrac = null })
                     }
                     .padding(horizontal = 4.dp, vertical = 4.dp)
                     .onSizeChanged { pillW = it.width.coerceAtLeast(1) }) {
-                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.5f)
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(1f / 3f)
                         .height(36.dp)
-                        .offset { IntOffset((indicator * pillW / 2).toInt(), 0) }
+                        .offset { IntOffset((indicator * pillW / 3).toInt(), 0) }
                         .clip(RoundedCornerShape(999.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                             RoundedCornerShape(999.dp)))
                 Row {
-                    listOf("Photos", "Albums").forEachIndexed { i, label ->
+                    listOf("Photos", "Albums",
+                        tr(state.settings.language, "Timeline", "Timeline"))
+                        .forEachIndexed { i, label ->
                         Box(Modifier.weight(1f).heightIn(min = 36.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { section = i },
@@ -1522,6 +1616,14 @@ fun GalleryScreen(state: AppState) {
                 }
             }
         }
+        PullToRefreshBox(isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true; refreshTick++
+                state.scope.launch {
+                    kotlinx.coroutines.delay(700); refreshing = false
+                }
+            },
+            modifier = Modifier.weight(1f)) {
         when {
             list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -1585,6 +1687,75 @@ fun GalleryScreen(state: AppState) {
                     }
                 }
             }
+            section == 2 && album == null -> {
+                val groups = remember(shown) { timelineGroups(shown) }
+                LazyColumn(Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(8.dp, 6.dp, 8.dp, 150.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    groups.forEach { (label, groupItems) ->
+                        item(key = "tl:$label") {
+                            Text(label, fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(
+                                    start = 8.dp, top = 12.dp, bottom = 2.dp))
+                        }
+                        items(groupItems.chunked(3),
+                            key = { row -> "tlrow:" + row.first().id }) { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                row.forEach { item ->
+                                    val selected = item.id in selection
+                                    BoxWithConstraints(
+                                        Modifier.weight(1f).aspectRatio(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .combinedClickable(
+                                                onClick = {
+                                                    if (selection.isNotEmpty())
+                                                        toggleSelect(item)
+                                                    else state.openItem(item, shown)
+                                                },
+                                                onLongClick = { longPress(item) })) {
+                                        FileTile(item,
+                                            maxWidth.value.toInt().coerceAtLeast(48),
+                                            true)
+                                        if (selected) {
+                                            Box(Modifier.matchParentSize()
+                                                .background(MaterialTheme
+                                                    .colorScheme.primary
+                                                    .copy(alpha = 0.28f)))
+                                            Box(Modifier.align(Alignment.TopEnd)
+                                                    .padding(6.dp).size(24.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(MaterialTheme
+                                                        .colorScheme.primary),
+                                                contentAlignment = Alignment.Center) {
+                                                Icon(FsIcons.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                        if (item.kind == FileKind.VIDEO) {
+                                            Box(Modifier.align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.Black
+                                                        .copy(alpha = 0.55f))
+                                                    .padding(horizontal = 7.dp,
+                                                        vertical = 3.dp)) {
+                                                Text("▶", color = Color.White,
+                                                    fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                                repeat(3 - row.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             else -> {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
@@ -1635,6 +1806,7 @@ fun GalleryScreen(state: AppState) {
                     }
                 }
             }
+        }
         }
     }
     // Front bottom action bar (one-handed, compact, animated).
@@ -1712,8 +1884,26 @@ fun GalleryScreen(state: AppState) {
                             " — select one for full details")
                     }
                 }
+                ActionRow(FsIcons.Edit,
+                    tr(state.settings.language, "Batch rename", "Batch rename")) {
+                    showMore = false; showBatchRename = true
+                }
+                ActionRow(FsIcons.Eye, "Hide / unhide") {
+                    showMore = false; showHide = true
+                }
+                if (single != null) {
+                    ActionRow(FsIcons.Plus, "Add to home screen") {
+                        showMore = false; addHomeShortcut(state, single)
+                    }
+                }
                 ActionRow(FsIcons.SelectAll, "Select all") {
                     showMore = false; selection = shown.map { it.id }.toSet()
+                }
+                ActionRow(FsIcons.Refresh,
+                    tr(state.settings.language, "Invert selection",
+                        "Invert selection")) {
+                    showMore = false
+                    selection = shown.map { it.id }.toSet() - selection
                 }
                 ActionRow(FsIcons.Close, "Clear selection") {
                     showMore = false; selection = emptySet(); anchorId = null
@@ -1759,5 +1949,19 @@ fun GalleryScreen(state: AppState) {
     }
     propertiesItem?.let { item ->
         PropertiesSheet(state, item) { propertiesItem = null }
+    }
+    if (showBatchRename && selectedItems.isNotEmpty()) {
+        BatchRenameDialog(state, selectedItems,
+            existingNames = shown.map { it.name }.toSet() -
+                selectedItems.map { it.name }.toSet(),
+            onDismiss = { showBatchRename = false },
+            onDone = {
+                showBatchRename = false; selection = emptySet(); refreshTick++
+            })
+    }
+    if (showHide && selectedItems.isNotEmpty()) {
+        HideUnhideDialog(state, selectedItems,
+            onDismiss = { showHide = false },
+            onDone = { showHide = false; selection = emptySet(); refreshTick++ })
     }
 }

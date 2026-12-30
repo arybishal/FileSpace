@@ -3,6 +3,17 @@
 Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` verified · `[!]` blocked. Every PRODUCT.md feature ID appears here exactly once as a task; acceptance = PRODUCT.md summary plus the test column. Mock-verified never counts as live-verified (TESTING.md).
 
 ## Current state
+- **v0.4.0 (code 17, 2026-12-30):** master-checklist big update
+  (see CHANGELOG). Tests 158/2/0, same key, phone unverified,
+  GitHub push/release parent. Remaining: phone acceptance, Play
+  decision (targetSdk 36/policy), keystore private backup,
+  RAR/7z (no lib), drag-select, cloud OAuth providers.
+- **v0.3.5 (code 16, 2026-12-30):** Gallery pager video fix, right
+  action rail + top menu, dead-button + updater-host fixes.
+  Reports APPFULLTEST-v0.3.4.md, MASTER-CHECKLIST-AUDIT.md.
+  Phone unverified; GitHub push/release pending user approval
+  (v0.3.4 push approval expired twice, remote still v0.3.3).
+- **v0.3.4 (code 15, 2026-12-29):** Movies 16-error list redesign, explicit Select + selectMode, photo swipe gesture fix + chevrons, Play Protect guidance. QA `_qa-evidence/step-02-v034/README.md`. Phone unverified; parent publishes.
 - **v0.3.3 (code 14, 2026-12-29):** system-wide multi-select parity (shared Selection.kt), OTG/USB Copy to/Move to destination picker, photo swipe from every entry, minimalist icon Option 1. Built+135 tests manual JUnitCore; phone launch unverified; parent publishes. QA `_qa-evidence/step-02-v033/README.md`.
 - **Phase:** Step 2 + Step 3 first milestone (WebDAV family) pulled
   into v0.1.2 at user request 2026-12-25. v0.1.2 fixes: access setup

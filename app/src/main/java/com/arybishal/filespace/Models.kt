@@ -136,7 +136,7 @@ fun sortItems(items: List<FsItem>, prefs: FolderPrefs): List<FsItem> {
 }
 
 fun filterItems(items: List<FsItem>, showHidden: Boolean, typeFilter: FileKind?): List<FsItem> =
-    items.filter { (showHidden || !it.isHidden) && (typeFilter == null || it.kind == typeFilter || it.isFolder) }
+    items.filter { (showHidden || (!it.isHidden && !it.name.startsWith("."))) && (typeFilter == null || it.kind == typeFilter || it.isFolder) }
 
 /**
  * Returns error message or null if [name] is a valid new file/folder
@@ -218,15 +218,24 @@ fun compareVersions(a: String, b: String): Int {
     return 0
 }
 
-/** Search filter used by local search (name/extension/type/size/date). */
+/**
+ * Search filter used by local search (name/extension/type/size/date).
+ * Date bounds are inclusive; an unknown modified date fails either
+ * bound. [includeHidden] defaults true (the pre-v0.4.0 behaviour —
+ * hidden filtering was the caller's job); set false to also exclude
+ * hidden/dotfiles here.
+ */
 data class SearchFilter(
     val query: String = "",
     val kind: FileKind? = null,
     val minSize: Long? = null,
     val maxSize: Long? = null,
     val modifiedAfter: Long? = null,
+    val modifiedBefore: Long? = null,
+    val includeHidden: Boolean = true,
 ) {
     fun matches(item: FsItem): Boolean {
+        if (!includeHidden && (item.isHidden || item.name.startsWith("."))) return false
         if (query.isNotBlank()) {
             val q = query.trim().lowercase(Locale.ROOT)
             val extQ = q.removePrefix(".")
@@ -236,6 +245,7 @@ data class SearchFilter(
         if (minSize != null && (item.size ?: 0) < minSize) return false
         if (maxSize != null && (item.size ?: Long.MAX_VALUE) > maxSize) return false
         if (modifiedAfter != null && (item.modifiedAt ?: 0) < modifiedAfter) return false
+        if (modifiedBefore != null && (item.modifiedAt ?: Long.MAX_VALUE) > modifiedBefore) return false
         return true
     }
 }

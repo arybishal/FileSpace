@@ -2,6 +2,51 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2026-12-30 (v0.4.0, master checklist big update)
+- Selection: invert, rotation-saveable, batch rename (pattern/preview/
+  collision check), hide/unhide with warning, undo-delete snackbar.
+- Search size/date/hidden filters; pull-to-refresh Browser/Recent/
+  Gallery; live USB/SD mount/unmount refresh; home-screen shortcut;
+  per-folder view/sort verified wired; NTFS/safely-remove guidance.
+- Gallery Timeline tab, slideshow, animated GIF, EXIF viewer +
+  strip-location share; video resume + sidecar SRT subtitles;
+  audio background foreground service + focus + notification;
+  APK info sheet (package/version/permissions) before install.
+- Archives TAR/TAR.GZ/GZ browse+extract (slip-safe); RAR/7z honest
+  unsupported. FAT32 4GB message. Ops foreground service + pause.
+- Vault (AES-GCM AndroidKeyStore, add/export/delete) + app lock
+  (PIN PBKDF2 / device credential, FLAG_SECURE while locked).
+- Dual pane browser with copy-across; Nepali language toggle
+  (61 strings, tabs/settings); bin retention 7/14/30/90/keep.
+- Code 17, same key, tests 158/2 skipped/0 fail, lint NOT RUN
+  (mirror), phone UNVERIFIED. Reports APPFULLTEST-v0.4.0.md,
+  MASTER-CHECKLIST-AUDIT.md updated. GitHub: parent publishes.
+
+## 2026-12-30 (v0.3.5, Gallery video + rail + appfulltest fixes)
+- Gallery pager video: only settled page owns VideoView (autoplay,
+  tap play/pause, own seek); neighbours thumbnail+play badge;
+  MediaController removed (consumed swipes).
+- Right vertical glass rail Edit/Share/Delete/Favorite + top-right
+  menu in photo/video viewer; bottom action bar removed there,
+  bottom navigation + video seek stay. Edit on video = trim editor.
+- Dead VideoEditor More button fixed (Reset trim / Mute export).
+- Updater refuses non-GitHub APK URLs (https host allowlist, tested).
+- APPFULLTEST-v0.3.4.md + MASTER-CHECKLIST-AUDIT.md reports.
+  Code 16, same key, tests 135/2 skipped/0 fail, lint NOT RUN
+  (mirror deps). Phone UNVERIFIED; GitHub publish pending approval.
+
+## 2026-12-29 (v0.3.4, Movies list + select + swipe + Play Protect)
+- DETAILS column layout removed; unified compact row date | items/size,
+  name full width, root breadcrumb duplicate gone, chips padded/lighter,
+  dotfiles hidden by name, FAB/list clearance, glass top buttons.
+- Explicit Select button + selectMode checkboxes/header/bottom bar;
+  DETAILS long-press missing was root cause of no selection UI.
+- Photo swipe: transformable canPan only zoomed, pager preload 1,
+  prev/next chevrons + counter.
+- Play Protect guidance in update dialog (More details → Install
+  anyway); permissions audited, both sensitive ones needed, kept.
+  Code 15, same key, icon unchanged. Phone UNVERIFIED.
+
 ## 2026-12-29 (v0.3.3, system-wide select + OTG + icon)
 - Multi-select everywhere via shared Selection.kt: Browse root,
   Recent home/all/history, Favorites, Search, Categories, Storage

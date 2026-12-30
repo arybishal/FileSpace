@@ -82,15 +82,16 @@ class CoreLogicTest {
         val items = listOf(
             FsItem("a", ".secret", false, isHidden = true),
             FsItem("b", "visible.txt", false),
+            FsItem("c", ".thumbnails", true),
         )
         assertEquals(1, filterItems(items, showHidden = false, typeFilter = null).size)
-        assertEquals(2, filterItems(items, showHidden = true, typeFilter = null).size)
+        assertEquals(3, filterItems(items, showHidden = true, typeFilter = null).size)
     }
 
     @Test fun parseReleaseAvailable() {
         val json = """
         {"tag_name":"v0.2.0","body":"Notes here","html_url":"https://github.com/arybishal/FileSpace/releases/tag/v0.2.0",
-         "assets":[{"name":"FileSpace-v0.2.0.apk","browser_download_url":"https://example.com/FileSpace-v0.2.0.apk","size":12345}]}
+         "assets":[{"name":"FileSpace-v0.2.0.apk","browser_download_url":"https://github.com/arybishal/FileSpace/releases/download/v0.2.0/FileSpace-v0.2.0.apk","size":12345}]}
         """.trimIndent()
         val result = UpdateChecker.parseRelease(json, "0.1.0")
         assertTrue(result is UpdateCheck.Available)
@@ -106,6 +107,9 @@ class CoreLogicTest {
         val noApk = """{"tag_name":"v9.9.9","assets":[{"name":"notes.txt","browser_download_url":"x","size":1}]}"""
         assertTrue(UpdateChecker.parseRelease(noApk, "0.1.0") is UpdateCheck.Failed)
         assertTrue(UpdateChecker.parseRelease("not json", "0.1.0") is UpdateCheck.Failed)
+        val evil = """{"tag_name":"v9.9.9","assets":[{"name":"x.apk","browser_download_url":"https://evil.example/x.apk","size":1}]}"""
+        assertTrue(UpdateChecker.parseRelease(evil, "0.1.0") is UpdateCheck.Failed)
+        assertTrue(!UpdateChecker.isTrustedApkUrl("http://github.com/x.apk"))
     }
 
     // ---- v0.1.1: back policy (one press = one step, never close) ----

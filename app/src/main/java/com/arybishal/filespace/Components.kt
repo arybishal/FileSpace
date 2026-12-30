@@ -172,15 +172,23 @@ fun FileListRow(
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (selectionMode) {
-            Checkbox(checked = selected, onCheckedChange = { onTap() },
-                modifier = Modifier.size(48.dp))
-        } else {
+        Box {
             FileTile(item, if (compact) 32 else 40, showThumb)
-            Spacer(Modifier.width(12.dp))
+            if (selectionMode) {
+                Box(Modifier.align(Alignment.BottomEnd).size(20.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceContainerLow),
+                    contentAlignment = Alignment.Center) {
+                    if (selected) Icon(FsIcons.Check, null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(13.dp))
+                }
+            }
         }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(item.name, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(item.name, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurface)
             if (meta.isNotEmpty()) {
                 Text(meta, style = MaterialTheme.typography.bodySmall,
@@ -208,6 +216,7 @@ fun FileListRow(
 @Composable
 fun FileGridCell(
     item: FsItem, selected: Boolean, showThumb: Boolean,
+    selectionMode: Boolean = false,
     onTap: () -> Unit, onLongPress: () -> Unit, onOverflow: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -224,10 +233,10 @@ fun FileGridCell(
     ) {
         Box {
             FileTile(item, 56, showThumb)
-            if (selected) {
+            if (selectionMode || selected) {
                 Box(Modifier.align(Alignment.TopEnd).size(22.dp).clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                    Icon(FsIcons.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow), contentAlignment = Alignment.Center) {
+                    if (selected) Icon(FsIcons.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
                 }
             }
         }

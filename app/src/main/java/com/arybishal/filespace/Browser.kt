@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,16 @@ fun openWithPublic(context: android.content.Context, item: FsItem): String? {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: String) {
+    // Dual pane (v0.4.0): header toggle, or on by default when the
+    // Settings dual-pane switch is on. Branch before other hooks so
+    // toggling cleanly swaps the whole screen composition.
+    var dualPane by remember(place.id, startId) {
+        mutableStateOf(state.settings.dualPane) }
+    if (dualPane) {
+        DualPaneBrowser(state, place, startId, startLabel,
+            onClose = { dualPane = false })
+        return
+    }
     val context = LocalContext.current
     // Folder stack: (folderId, label). Back pops one level, then exits screen.
     val stackKey = "${place.id}:$startId"
@@ -92,8 +103,10 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     var permissionState by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableStateOf(0) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectMode by remember { mutableStateOf(false) }
     var selectionAnchor by remember { mutableStateOf<String?>(null) }
     fun longPressSelect(item: FsItem) {
+        selectMode = true
         val ordered = (items ?: emptyList()).map { it.id }
         selection = if (selection.isEmpty() || selectionAnchor == null) {
             selectionAnchor = item.id; selection + item.id
@@ -194,6 +207,10 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     var showNewSheet by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
+    var showBatchRename by remember { mutableStateOf(false) }
+    var showHide by remember { mutableStateOf(false) }
+    var hideItems by remember { mutableStateOf<List<FsItem>>(emptyList()) }
+    var refreshing by remember { mutableStateOf(false) }
     var destPickerFor by remember { mutableStateOf<Pair<List<FsItem>, Boolean>?>(null) } // items, move
     var conflictQueue by remember { mutableStateOf<List<FsItem>>(emptyList()) }
     var conflictDecisions by remember { mutableStateOf<Map<String, ConflictAction>>(emptyMap()) }
@@ -205,11 +222,12 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
     val anyDialogOpen = actionItem != null || renameItem != null ||
         deleteItems != null || propertiesItem != null || showNewSheet ||
         showSortSheet || showOverflow || destPickerFor != null ||
+        showBatchRename || showHide ||
         conflictQueue.isNotEmpty()
     BackHandler {
         when (decideBack(BackState(
             dialogOpen = anyDialogOpen,
-            selectionActive = selection.isNotEmpty(),
+            selectionActive = selectMode || selection.isNotEmpty(),
             folderDepth = stack.size,
             routeDepth = 1,
         ))) {
@@ -217,12 +235,13 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 actionItem = null; renameItem = null; deleteItems = null
                 propertiesItem = null; showNewSheet = false; showSortSheet = false
                 showOverflow = false; destPickerFor = null
+                showBatchRename = false; showHide = false
                 if (conflictQueue.isNotEmpty()) {
                     conflictQueue = emptyList(); pendingPaste = null
                     state.snackbar("Paste cancelled — nothing was changed.")
                 }
             }
-            BackAction.CLEAR_SELECTION -> selection = emptySet()
+            BackAction.CLEAR_SELECTION -> { selection = emptySet(); selectMode = false }
             BackAction.POP_FOLDER -> stack = stack.dropLast(1)
             else -> state.goBack()
         }
@@ -339,7 +358,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
 
     Scaffold(
         topBar = {
-            if (selection.isNotEmpty()) {
+            if (selectMode || selection.isNotEmpty()) {
                 // Count stays visible up top; every action lives in
                 // the thumb-reach bottom bar (one-handed pass).
                 TopAppBar(
@@ -353,7 +372,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = { selection = emptySet() },
+                        IconButton(onClick = { selection = emptySet(); selectMode = false },
                             modifier = Modifier.size(48.dp)) {
                             Icon(FsIcons.Close, contentDescription = "Clear selection")
                         }
@@ -387,17 +406,23 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         }
                     },
                     actions = {
-                        IconButton(onClick = { state.openRoute(Route.Search) },
-                            modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.Search, contentDescription = "Search")
+                        TextButton(onClick = { selectMode = true },
+                            modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Select", maxLines = 1)
                         }
-                        IconButton(onClick = { refreshTick++ }, modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.Refresh, contentDescription = "Refresh")
-                        }
-                        IconButton(onClick = { showOverflow = true },
-                            modifier = Modifier.size(48.dp)) {
-                            Icon(FsIcons.More, contentDescription = "Folder options")
-                        }
+                        GlassIconButton(FsIcons.Search, "Search",
+                            onClick = { state.openRoute(Route.Search) })
+                        Spacer(Modifier.width(6.dp))
+                        GlassIconButton(FsIcons.Grid,
+                            tr(state.settings.language, "Dual pane", "Dual pane"),
+                            onClick = { dualPane = true })
+                        Spacer(Modifier.width(6.dp))
+                        GlassIconButton(FsIcons.Refresh, "Refresh",
+                            onClick = { refreshTick++ })
+                        Spacer(Modifier.width(6.dp))
+                        GlassIconButton(FsIcons.More, "Folder options",
+                            onClick = { showOverflow = true })
+                        Spacer(Modifier.width(4.dp))
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background),
@@ -405,7 +430,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
             }
         },
         bottomBar = {
-            AnimatedBottomBar(visible = selection.isNotEmpty()) {
+            AnimatedBottomBar(visible = selectMode || selection.isNotEmpty()) {
                 BottomActionBar(
                     backdrop = browserBackdrop,
                     leadingText = "${selection.size}",
@@ -427,7 +452,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     ))
             }
             AnimatedBottomBar(
-                visible = selection.isEmpty() && state.clipboard.isNotEmpty()) {
+                visible = !selectMode && selection.isEmpty() && state.clipboard.isNotEmpty()) {
                 // Paste bar: thumb-reach Paste/Cancel, count + mode.
                 Box(Modifier.fillMaxWidth().navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 8.dp)
@@ -469,8 +494,9 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
             }
         },
         floatingActionButton = {
-            if (selection.isEmpty() && state.clipboard.isEmpty()) {
+            if (!selectMode && selection.isEmpty() && state.clipboard.isEmpty()) {
                 FloatingActionButton(onClick = { showNewSheet = true },
+                    modifier = Modifier.padding(bottom = 12.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(GlassTokens.PanelAlpha,
                             LocalGlassConfig.current.enabled)),
                     contentColor = MaterialTheme.colorScheme.onSurface,
@@ -485,8 +511,8 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
         Column(Modifier.fillMaxSize().padding(padding)
             .background(MaterialTheme.colorScheme.background)
             .recordGlassContent(browserBackdrop)) {
-            // Breadcrumbs
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            // Breadcrumbs only below root (root chip duplicated title, v0.3.4)
+            if (stack.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 stack.forEachIndexed { i, (id, label) ->
@@ -535,6 +561,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         onClick = { typeFilter = kind }, label = { Text(label, maxLines = 1, softWrap = false) },
                         colors = glassChipColors(), border = glassChipBorder(typeFilter == kind))
                 }
+                Spacer(Modifier.width(8.dp))
             }
 
             if (isAndroidRestricted(currentId)) {
@@ -560,6 +587,14 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                 }
             }
             val list = items
+            PullToRefreshBox(isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true; refreshTick++
+                    state.scope.launch {
+                        kotlinx.coroutines.delay(700); refreshing = false
+                    }
+                },
+                modifier = Modifier.weight(1f)) {
             NavMotion("folder:$currentId", stack.size) {
             when {
                 list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -604,15 +639,16 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         state = gs,
                         columns = GridCells.Adaptive(92.dp),
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
+                        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 132.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(list, key = { it.id }) { item ->
                             FileGridCell(item, selected = item.id in selection,
                                 showThumb = state.settings.thumbnails,
+                                selectionMode = selectMode || selection.isNotEmpty(),
                                 onTap = {
-                                    if (selection.isNotEmpty()) {
+                                    if (selectMode || selection.isNotEmpty()) {
                                         selection = if (item.id in selection) selection - item.id
                                                     else selection + item.id
                                     } else if (item.isFolder) {
@@ -629,67 +665,18 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     val ls = state.listState("browser:${place.id}:$currentId")
                     TrackScrollAnchor(state, "browser:${place.id}:$currentId", ls,
                         list.map { it.id },
-                        headerCount = if (prefs.viewMode == ViewMode.DETAILS) 1 else 0,
+                        headerCount = 0,
                         ready = listingComplete)
                     LazyColumn(state = ls,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 96.dp)) {
-                        if (prefs.viewMode == ViewMode.DETAILS) {
-                            item {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                                    Text("Name", style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f))
-                                    Text("Size", style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.width(80.dp))
-                                    Text("Modified", style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.width(110.dp))
-                                }
-                            }
-                        }
+                        contentPadding = PaddingValues(bottom = 132.dp)) {
                         items(list, key = { it.id }) { item ->
-                            if (prefs.viewMode == ViewMode.DETAILS) {
-                                Row(Modifier.fillMaxWidth()
-                                    .background(if (item.id in selection)
-                                        MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.background)
-                                    .clickable {
-                                        if (selection.isNotEmpty()) {
-                                            selection = if (item.id in selection) selection - item.id
-                                                        else selection + item.id
-                                        } else if (item.isFolder) {
-                                            state.addRecent(item)
-                                            stack = stack + (item.id to item.name)
-                                        } else state.openItem(item, list)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    FileTile(item, 34, state.settings.thumbnails)
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(item.name, modifier = Modifier.weight(1f),
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text(if (item.isFolder) "—" else formatSize(item.size),
-                                        modifier = Modifier.width(80.dp),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(formatDate(item.modifiedAt),
-                                        modifier = Modifier.width(110.dp),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    IconButton(onClick = { actionItem = item },
-                                        modifier = Modifier.size(48.dp)) {
-                                        Icon(FsIcons.More, contentDescription = "More actions for ${item.name}")
-                                    }
-                                }
-                            } else {
                                 FileListRow(item, selected = item.id in selection,
-                                    selectionMode = selection.isNotEmpty(),
+                                    selectionMode = selectMode || selection.isNotEmpty(),
                                     compact = state.settings.compactRows,
                                     showThumb = state.settings.thumbnails,
                                     onTap = {
-                                        if (selection.isNotEmpty()) {
+                                        if (selectMode || selection.isNotEmpty()) {
                                             selection = if (item.id in selection) selection - item.id
                                                         else selection + item.id
                                         } else if (item.isFolder) {
@@ -699,10 +686,10 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                                     },
                                     onLongPress = { longPressSelect(item) },
                                     onOverflow = { actionItem = item })
-                            }
                         }
                     }
                 }
+            }
             }
             }
         }
@@ -723,8 +710,30 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         compressItems = selectedItems
                         showOverflow = false
                     }
+                    ActionRow(FsIcons.Edit,
+                        tr(state.settings.language, "Batch rename",
+                            "Batch rename")) {
+                        showOverflow = false; showBatchRename = true
+                    }
+                    ActionRow(FsIcons.Eye, "Hide / unhide") {
+                        hideItems = selectedItems
+                        showOverflow = false; showHide = true
+                    }
+                    if (selectedItems.size == 1) {
+                        ActionRow(FsIcons.Plus, "Add to home screen") {
+                            showOverflow = false
+                            addHomeShortcut(state, selectedItems.first())
+                        }
+                    }
                     ActionRow(FsIcons.SelectAll, "Select all") {
                         selection = items?.map { it.id }?.toSet() ?: emptySet()
+                        showOverflow = false
+                    }
+                    ActionRow(FsIcons.Refresh,
+                        tr(state.settings.language, "Invert selection",
+                            "Invert selection")) {
+                        selection = (items?.map { it.id }?.toSet() ?: emptySet()) -
+                            selection
                         showOverflow = false
                     }
                     ActionRow(FsIcons.Bookmark, "Bookmark selected") {
@@ -750,6 +759,14 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     ActionRow(FsIcons.Bookmark, "Bookmark this folder") {
                         state.toggleBookmark(FsItem(currentId, currentLabel, true, placeId = place.id))
                         showOverflow = false
+                    }
+                    ActionRow(FsIcons.Grid,
+                        tr(state.settings.language, "Dual pane", "Dual pane")) {
+                        showOverflow = false; dualPane = true
+                    }
+                    ActionRow(FsIcons.Lock,
+                        tr(state.settings.language, "Vault", "Vault")) {
+                        showOverflow = false; state.openRoute(Route.Vault)
                     }
                     ActionRow(FsIcons.Info, "Folder properties") {
                         propertiesItem = FsItem(currentId, currentLabel, true, placeId = place.id)
@@ -922,6 +939,13 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     if (state.isBookmarked(item)) "Remove bookmark" else "Bookmark") {
                     actionItem = null; state.toggleBookmark(item)
                 }
+                ActionRow(FsIcons.Eye,
+                    if (item.name.startsWith(".")) "Unhide" else "Hide") {
+                    hideItems = listOf(item); actionItem = null; showHide = true
+                }
+                ActionRow(FsIcons.Plus, "Add to home screen") {
+                    actionItem = null; addHomeShortcut(state, item)
+                }
                 ActionRow(FsIcons.Info, "Properties") {
                     actionItem = null; propertiesItem = item
                 }
@@ -950,6 +974,24 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
             onRenamed = { renameItem = null; refreshTick++ })
     }
 
+    if (showBatchRename && selectedItems.isNotEmpty()) {
+        BatchRenameDialog(state, selectedItems,
+            existingNames = (items?.map { it.name }?.toSet() ?: emptySet()) -
+                selectedItems.map { it.name }.toSet(),
+            onDismiss = { showBatchRename = false },
+            onDone = {
+                showBatchRename = false; selection = emptySet()
+                selectMode = false; refreshTick++
+            })
+    }
+    if (showHide && hideItems.isNotEmpty()) {
+        HideUnhideDialog(state, hideItems,
+            onDismiss = { showHide = false },
+            onDone = {
+                showHide = false; selection = emptySet()
+                selectMode = false; refreshTick++
+            })
+    }
     compressItems?.let { toCompress ->
         CompressDialog(state, toCompress,
             destDir = if (currentId.startsWith("content://")) null else File(currentId),
@@ -1189,6 +1231,8 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     var confirmDelete by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
     var showEditor by remember { mutableStateOf(false) }
+    var showVideoEditor by remember { mutableStateOf(false) }
+    var videoDurationMs by remember { mutableStateOf(0) }
     // The item actually shown (image pager page / after rename);
     // every bottom action acts on this one.
     var current by remember(item.id) { mutableStateOf(item) }
@@ -1247,7 +1291,11 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Spacer(Modifier.size(48.dp))
+                IconButton(onClick = { showActions = true },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(FsIcons.More, contentDescription = "More actions",
+                        modifier = Modifier.size(24.dp))
+                }
             }
         } else {
             PushedTopBar(current.name,
@@ -1308,27 +1356,30 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             }
         }
     }
+    if (mediaPattern) {
+        // Right vertical rail (user design 2026-12-30): Edit /
+        // Share / Delete / Favorite, thumb reach, above the bottom
+        // navigation, clear of the page counter. Bottom action bar
+        // removed here to avoid duplication; video seek stays.
+        MediaActionRail(
+            isFavorite = state.isBookmarked(current),
+            onEdit = {
+                if (current.kind == FileKind.IMAGE) showEditor = true
+                else showVideoEditor = true
+            },
+            onShare = {
+                runCatching { shareItemsPublic(context, listOf(current)) }
+                    .onFailure { state.snackbar("Share failed: ${it.message}") }
+            },
+            onDelete = { confirmDelete = true },
+            onToggleFavorite = { state.toggleBookmark(current) },
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 10.dp, bottom = 104.dp),
+        )
+    }
     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-        if (mediaPattern) {
-            // Reference bottom exactly: Send / Edit / Delete / More,
-            // as a floating Liquid Glass pill sibling above the
-            // recorded preview layer (real blur over the photo edge).
-            BottomActionBar(backdrop = previewBackdrop, actions = listOf(
-                BottomAction(FsIcons.Send, "Send") {
-                    runCatching { shareItemsPublic(context, listOf(current)) }
-                        .onFailure { state.snackbar("Share failed: ${it.message}") }
-                },
-                BottomAction(FsIcons.EditNote, "Edit") {
-                    // In-app editor for photos (v0.2.1); external for video.
-                    if (current.kind == FileKind.IMAGE) showEditor = true
-                    else editWith(context, current)?.let { state.snackbar(it) }
-                },
-                BottomAction(FsIcons.Trash, "Delete", destructive = true) {
-                    confirmDelete = true
-                },
-                BottomAction(FsIcons.MoreH, "More") { showActions = true },
-            ))
-        } else {
+        if (!mediaPattern) {
             // Audio/PDF/text/unknown: front actions on first open.
             BottomActionBar(backdrop = previewBackdrop, actions = listOf(
                 BottomAction(FsIcons.Info, "Info") { showProperties = true },
@@ -1357,9 +1408,9 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                 GlassTokens.DialogAlpha, LocalGlassConfig.current.enabled)),
             shadowElevation = 0.dp, // single surface, no grey frame
-            modifier = Modifier.align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 12.dp, bottom = 84.dp)
+            modifier = Modifier.align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(end = 12.dp, top = 64.dp)
                 .widthIn(min = 260.dp, max = 320.dp),
         ) {
             Column(Modifier.padding(vertical = 8.dp)) {
@@ -1424,6 +1475,25 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
     }
     if (showEditor) {
         PhotoEditor(current, onClose = { showEditor = false },
+            onSaved = { msg -> state.snackbar(msg); state.resumeTick++ })
+    }
+    if (showVideoEditor) {
+        LaunchedEffect(current.id) {
+            videoDurationMs = withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = android.media.MediaMetadataRetriever()
+                    if (current.id.startsWith("content://"))
+                        r.setDataSource(context, android.net.Uri.parse(current.id))
+                    else r.setDataSource(current.id)
+                    val d = r.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toIntOrNull() ?: 0
+                    r.release(); d
+                }.getOrDefault(0)
+            }
+        }
+        VideoEditor(current, videoDurationMs,
+            onClose = { showVideoEditor = false },
             onSaved = { msg -> state.snackbar(msg); state.resumeTick++ })
     }
     if (renameOpen) {

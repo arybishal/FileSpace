@@ -215,8 +215,7 @@ fun dedupeSafeName(raw: String?, used: MutableSet<String>): String {
 
 // ---------- FAT32 4 GB guard ----------
 
-/** Largest file FAT32 can hold: 4 GiB − 1 byte. */
-const val FAT32_MAX_FILE_BYTES: Long = 4L * 1024 * 1024 * 1024 - 1
+// FAT32_MAX_FILE_BYTES (4 GiB - 1) is defined in FeaturesCore.kt.
 
 fun exceedsFat32Limit(fileBytes: Long): Boolean = fileBytes > FAT32_MAX_FILE_BYTES
 
@@ -350,6 +349,7 @@ fun copyStreamViaTemp(
     replace: Boolean,
     onBytes: (Long) -> Unit = {},
     isCancelled: () -> Boolean = { false },
+    isPaused: () -> Boolean = { OpPause.paused },
     sourceModifiedAt: Long? = null,
 ): CopyOutcome {
     if (!destDir.isDirectory) return CopyOutcome(0, "Destination folder is not available")
@@ -364,7 +364,11 @@ fun copyStreamViaTemp(
             temp.outputStream().use { outs ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
-                    if (isCancelled()) throw CopyCancelledException()
+                    // Pause polling stays cancel-responsive (100 ms).
+                    while (isPaused() && !isCancelled() &&
+                        !OpPause.cancelRequested) Thread.sleep(100)
+                    if (isCancelled() || OpPause.cancelRequested)
+                        throw CopyCancelledException()
                     val n = ins.read(buf)
                     if (n < 0) break
                     outs.write(buf, 0, n)
@@ -449,6 +453,7 @@ fun copyTreeViaTemp(
     openFile: (File) -> InputStream? = { runCatching { it.inputStream() }.getOrNull() },
     onBytes: (Long) -> Unit = {},
     isCancelled: () -> Boolean = { false },
+    isPaused: () -> Boolean = { OpPause.paused },
 ): CopyOutcome {
     if (!srcDir.isDirectory) return CopyOutcome(0, "Source folder is not available")
     if (!destDir.isDirectory) return CopyOutcome(0, "Destination folder is not available")
@@ -499,7 +504,7 @@ fun copyTreeViaTemp(
                     destDir = dst, targetName = kid.name,
                     expectedBytes = len, replace = false,
                     onBytes = { n -> onBytes(total + n) },
-                    isCancelled = isCancelled,
+                    isCancelled = isCancelled, isPaused = isPaused,
                     sourceModifiedAt = runCatching { kid.lastModified() }.getOrNull(),
                 )
                 if (outcome.ok) total += outcome.bytes

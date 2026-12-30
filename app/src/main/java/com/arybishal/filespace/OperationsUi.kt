@@ -5,6 +5,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -21,6 +28,26 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun OperationProgressDialog(progress: OpProgress, onCancel: () -> Unit) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    var paused by remember(progress.startedAtMs) { mutableStateOf(false) }
+    RequestNotificationPermissionOnce()
+    // Foreground service for the life of this operation: start on
+    // first composition, stop when the dialog leaves (operation
+    // done). Pause/cancel flags reset per operation.
+    LaunchedEffect(progress.startedAtMs) {
+        OpPause.reset(); paused = false
+        OpForegroundService.start(context, progress.title)
+    }
+    LaunchedEffect(progress) {
+        OpForegroundService.update(context, progress)
+        paused = OpPause.paused
+    }
+    DisposableEffect(progress.startedAtMs) {
+        onDispose {
+            OpPause.reset()
+            OpForegroundService.stop(context)
+        }
+    }
     AlertDialog(
         onDismissRequest = { /* cancel is explicit; back does not kill silently */ },
         title = { Text(progress.title + "…") },
@@ -51,6 +78,12 @@ fun OperationProgressDialog(progress: OpProgress, onCancel: () -> Unit) {
                     "${progress.remainingItems} remaining",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (paused && !progress.cancelling) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Paused — tap Resume to continue.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
                 if (progress.cancelling) {
                     Spacer(Modifier.height(6.dp))
                     Text("Cancelling — finishing the current step and removing partial copies…",
@@ -59,11 +92,22 @@ fun OperationProgressDialog(progress: OpProgress, onCancel: () -> Unit) {
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    OpPause.paused = !OpPause.paused
+                    paused = OpPause.paused
+                    OpForegroundService.update(context, progress)
+                },
+                enabled = !progress.cancelling,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(if (paused) "Resume" else "Pause") }
+        },
         dismissButton = {
             TextButton(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    OpPause.paused = false; paused = false
                     onCancel()
                 },
                 enabled = !progress.cancelling,
