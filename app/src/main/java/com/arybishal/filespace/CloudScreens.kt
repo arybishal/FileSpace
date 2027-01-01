@@ -303,7 +303,7 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
                         Icon(FsIcons.More, contentDescription = "More",
                             modifier = Modifier.size(22.dp))
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    AnchoredMenu(expanded = menuOpen, onDismiss = { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("Remove account") },
                             onClick = { menuOpen = false; showRemoveAccount = true })
                     }
@@ -316,10 +316,7 @@ fun RemoteBrowserScreen(state: AppState, accountId: String, rootUrl: String, tit
             (items ?: emptyList()).map { it.href })
         Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
-            items == null -> Box(Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            items == null -> SkeletonFileRows()
             error != null -> EmptyState("Could not open this folder", error!!,
                 actionLabel = "Retry", onAction = { refreshTick++ })
             items!!.isEmpty() -> EmptyState("This folder is empty",

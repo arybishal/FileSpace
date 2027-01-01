@@ -84,9 +84,9 @@ fun ReferenceHeader(state: AppState, title: String, onTune: () -> Unit) {
                 // card, plain compact rows, exact order FTP / Transfer
                 // files / Storage / Clean up / Settings, then Cloud and
                 // Recycle Bin kept reachable below a divider.
-                DropdownMenu(
+                AnchoredMenu(
                     expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
+                    onDismiss = { menuOpen = false },
                     shape = RoundedCornerShape(20.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = glassTintAlpha(
                         GlassTokens.DialogAlpha, LocalGlassConfig.current.enabled)),
@@ -135,7 +135,7 @@ fun CategoryCard(label: String, icon: androidx.compose.ui.graphics.vector.ImageV
     val animate = rememberAnimationsEnabled()
     val scale by animateFloatAsState(
         if (pressed && animate) 0.98f else 1f,
-        tween(if (animate) 120 else 0), label = "tilePress")
+        if (animate) MotionTokens.press() else tween(0), label = "tilePress")
     Row(
         Modifier.fillMaxWidth().height(64.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -651,7 +651,7 @@ fun RecentHomeScreen(state: AppState) {
                 }
             },
             modifier = Modifier.weight(1f)) {
-        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 132.dp)) {
+        LazyColumn(state = recentLs, modifier = Modifier.fillMaxSize().scrollEdgeFade(), contentPadding = PaddingValues(bottom = 132.dp)) {
             item {
                 val main = volumes.firstOrNull()
                 Card(
@@ -803,9 +803,7 @@ fun RecentAllScreen(state: AppState) {
             onBack = state.goBack)
         val list = recent
         when {
-            list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            list == null -> SkeletonFileRows()
             list.isEmpty() -> EmptyState("No recent files",
                 "Allow media access in Settings, then download or add a file — " +
                 "it will appear here first.")
@@ -929,7 +927,7 @@ fun BrowseScreen(state: AppState) {
                 }
             },
             modifier = Modifier.weight(1f)) {
-        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 132.dp)) {
+        LazyColumn(state = browseLs, modifier = Modifier.fillMaxSize().scrollEdgeFade(), contentPadding = PaddingValues(bottom = 132.dp)) {
             item {
                 SectionHeader("Type", if (expanded) "Less" else "More") { expanded = !expanded }
             }
@@ -1562,7 +1560,7 @@ fun GalleryScreen(state: AppState) {
         if (album != null && selection.isEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { album = null }, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = { album = null }, modifier = Modifier.size(48.dp)) {
                     Icon(FsIcons.Back, contentDescription = "Back to albums")
                 }
                 Text(album!!, style = MaterialTheme.typography.titleMedium)
@@ -1573,8 +1571,7 @@ fun GalleryScreen(state: AppState) {
             val indicator by animateFloatAsState(
                 targetValue = dragFrac?.let {
                     (it * 3 - 0.5f).coerceIn(0f, 2f) } ?: section.toFloat(),
-                animationSpec = androidx.compose.animation.core.spring(
-                    dampingRatio = 0.8f, stiffness = 500f), label = "gallerySeg")
+                animationSpec = MotionTokens.pillSpring(), label = "gallerySeg")
             Box(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 6.dp)
                     .heightIn(min = 44.dp)
                     .glassTint(RoundedCornerShape(999.dp), GlassTokens.PanelAlpha)
@@ -1625,9 +1622,7 @@ fun GalleryScreen(state: AppState) {
             },
             modifier = Modifier.weight(1f)) {
         when {
-            list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            list == null -> SkeletonFileRows()
             list.isEmpty() && !mediaGranted -> EmptyState(
                 "Gallery needs media access",
                 "Allow photo/video access and your gallery shows here, newest first.",
@@ -1650,7 +1645,7 @@ fun GalleryScreen(state: AppState) {
                     items(albums, key = { it.key }) { (name, albumItems) ->
                         val albumSelected = albumItems.isNotEmpty() &&
                             albumItems.all { it.id in selection }
-                        Column(Modifier.animateItem()
+                        Column(Modifier.then(if (itemAnimationEnabled(albums.size, !LocalReduceMotion.current)) Modifier.animateItem() else Modifier)
                                 .combinedClickable(
                                     onClick = {
                                         if (selection.isNotEmpty()) {
@@ -1767,7 +1762,7 @@ fun GalleryScreen(state: AppState) {
                 ) {
                     items(shown, key = { it.id }) { item ->
                         val selected = item.id in selection
-                        BoxWithConstraints(Modifier.animateItem().aspectRatio(1f)
+                        BoxWithConstraints(Modifier.then(if (itemAnimationEnabled(shown.size, !LocalReduceMotion.current)) Modifier.animateItem() else Modifier).aspectRatio(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .combinedClickable(
                                     onClick = {

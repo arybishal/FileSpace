@@ -3,6 +3,10 @@
 Step 1 spec, 2026-12-25. Status: `[ ]` pending · `[~]` in progress · `[x]` verified · `[!]` blocked. Every PRODUCT.md feature ID appears here exactly once as a task; acceptance = PRODUCT.md summary plus the test column. Mock-verified never counts as live-verified (TESTING.md).
 
 ## Current state
+- **v0.4.3 (code 20, 2027-01-01):** skills comparison P1+P2
+  (motion tokens, reduced motion/transparency, skeleton,
+  tnum, 48dp hitboxes, worst-case names, anchored menus,
+  toast unify). Phone UNVERIFIED, parent publishes.
 - **v0.4.2 (code 19, 2026-12-30):** PDF/doc compact controls +
   fullscreen reading, editor redesign + BG flood-fill remover,
   Storage Manager, logo Option 3 launch-audited. Tests 165/2/0,

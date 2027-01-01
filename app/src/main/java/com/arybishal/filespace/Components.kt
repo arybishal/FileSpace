@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -188,7 +189,7 @@ fun FileListRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(item.name, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(safeDisplayName(item.name), fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurface)
             if (meta.isNotEmpty()) {
                 Text(meta, style = MaterialTheme.typography.bodySmall,
@@ -241,7 +242,7 @@ fun FileGridCell(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(item.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        Text(safeDisplayName(item.name), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurface)
         Text(
             if (item.isFolder) item.childCount?.let { "$it items" } ?: "Folder" else formatSize(item.size),
@@ -386,6 +387,7 @@ fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Stri
  *  (animator duration scale = 0). Read once per screen entry. */
 @Composable
 fun rememberAnimationsEnabled(): Boolean {
+    if (LocalReduceMotion.current) return false
     val context = LocalContext.current
     return remember {
         val scale = runCatching {
@@ -470,14 +472,21 @@ fun CompactGlassIconButton(
 ) {
     val tint = MaterialTheme.colorScheme.onSurface
         .copy(alpha = if (enabled) 1f else 0.35f)
-    Box(modifier.size(size)
-        .glassTint(RoundedCornerShape(12.dp), GlassTokens.ChipAlpha, shadow = 0.dp)
-        .clip(RoundedCornerShape(12.dp))
-        .clickable(enabled = enabled, onClick = onClick)
+    val interaction = remember { MutableInteractionSource() }
+    // Visual stays compact; hitbox is always >=48dp (skills P1).
+    Box(modifier.size(maxOf(size, 48.dp))
+        .pressScale(interaction)
+        .clickable(interactionSource = interaction, indication = null,
+            enabled = enabled, onClick = onClick)
         .semantics { contentDescription = description },
         contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = null, tint = tint,
-            modifier = Modifier.size(19.dp))
+        Box(Modifier.size(size)
+            .glassTint(RoundedCornerShape(12.dp), GlassTokens.ChipAlpha, shadow = 0.dp)
+            .clip(RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = tint,
+                modifier = Modifier.size(19.dp))
+        }
     }
 }
 
@@ -510,9 +519,9 @@ fun AnimatedBottomBar(visible: Boolean, content: @Composable () -> Unit) {
     val animate = rememberAnimationsEnabled()
     AnimatedVisibility(
         visible = visible,
-        enter = if (animate) slideInVertically(tween(200)) { it }
+        enter = if (animate) slideInVertically(MotionTokens.enter()) { it }
                 else EnterTransition.None,
-        exit = if (animate) slideOutVertically(tween(160)) { it }
+        exit = if (animate) slideOutVertically(MotionTokens.exit()) { it }
                else ExitTransition.None,
     ) { content() }
 }

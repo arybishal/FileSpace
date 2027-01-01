@@ -640,7 +640,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     LazyVerticalGrid(
                         state = gs,
                         columns = GridCells.Adaptive(92.dp),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().scrollEdgeFade(),
                         contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 132.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -670,7 +670,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                         headerCount = 0,
                         ready = listingComplete)
                     LazyColumn(state = ls,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().scrollEdgeFade(),
                         contentPadding = PaddingValues(bottom = 132.dp)) {
                         items(list, key = { it.id }) { item ->
                                 FileListRow(item, selected = item.id in selection,
@@ -886,7 +886,7 @@ fun BrowserScreen(state: AppState, place: Place, startId: String, startLabel: St
                     FileTile(item, 44, state.settings.thumbnails)
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text(item.name, style = MaterialTheme.typography.titleMedium,
+                        Text(safeDisplayName(item.name), style = MaterialTheme.typography.titleMedium,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
                             if (item.isFolder) "Folder" else "${formatSize(item.size)} · ${formatDate(item.modifiedAt)}",
@@ -1412,10 +1412,8 @@ fun PreviewScreen(state: AppState, item: FsItem, siblings: List<FsItem>) {
             Column(Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    stamp?.let {
-                        java.text.SimpleDateFormat("MMM d, yyyy",
-                            java.util.Locale.getDefault()).format(java.util.Date(it))
-                    } ?: current.name,
+                    stamp?.let { formatDateLong(it) }
+                        ?: safeDisplayName(current.name),
                     fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     color = Color.White, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)

@@ -937,7 +937,7 @@ fun PhotoEditor(item: FsItem, onClose: () -> Unit, onSaved: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = {
                 if (params != EditParams()) confirmDiscard = true else onClose()
-            }, modifier = Modifier.size(40.dp)) {
+            }, modifier = Modifier.size(48.dp)) {
                 Icon(FsIcons.Close, contentDescription = "Close editor",
                     tint = EditorText)
             }
@@ -950,19 +950,19 @@ fun PhotoEditor(item: FsItem, onClose: () -> Unit, onSaved: (String) -> Unit) {
                     }, color = EditorMuted, fontSize = 11.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = { doUndo() }, modifier = Modifier.size(40.dp), enabled = undo.isNotEmpty() ||
+            IconButton(onClick = { doUndo() }, modifier = Modifier.size(48.dp), enabled = undo.isNotEmpty() ||
                     pendingSnapshot != null) {
                 Icon(FsIcons.Undo, contentDescription = "Undo",
                     tint = if (undo.isNotEmpty() || pendingSnapshot != null)
                         EditorText else EditorText.copy(alpha = 0.3f))
             }
-            IconButton(onClick = { doRedo() }, modifier = Modifier.size(40.dp), enabled = redo.isNotEmpty()) {
+            IconButton(onClick = { doRedo() }, modifier = Modifier.size(48.dp), enabled = redo.isNotEmpty()) {
                 Icon(FsIcons.Redo, contentDescription = "Redo",
                     tint = if (redo.isNotEmpty()) EditorText
                            else EditorText.copy(alpha = 0.3f))
             }
             IconButton(onClick = { update(EditParams()) },
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
                 enabled = params != EditParams()) {
                 Icon(FsIcons.Reset, contentDescription = "Reset all edits",
                     tint = if (params != EditParams()) EditorText
@@ -1108,9 +1108,9 @@ fun PhotoEditor(item: FsItem, onClose: () -> Unit, onSaved: (String) -> Unit) {
             AnimatedContent(targetState = tool, label = "editorTool",
                 transitionSpec = {
                     if (editorAnimate)
-                        (fadeIn(tween(200)) +
-                            slideInVertically(tween(200)) { it / 4 })
-                            .togetherWith(fadeOut(tween(120)))
+                        (fadeIn(MotionTokens.enter()) +
+                            slideInVertically(MotionTokens.enter()) { it / 4 })
+                            .togetherWith(fadeOut(MotionTokens.exit()))
                     else fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
                 }) { currentTool ->
                 when (currentTool) {

@@ -64,16 +64,24 @@ fun ViewerGlassIconButton(
     description: String, onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.size(38.dp)
-        .background(Color.Black.copy(alpha = 0.38f),
-            androidx.compose.foundation.shape.CircleShape)
-        .border(1.dp, Color.White.copy(alpha = 0.18f),
-            androidx.compose.foundation.shape.CircleShape)
-        .clip(androidx.compose.foundation.shape.CircleShape)
-        .clickable(onClick = onClick),
+    val interaction = remember {
+        androidx.compose.foundation.interaction.MutableInteractionSource() }
+    // Visual 38dp, hitbox 48dp, press scale (skills P1); dark scrim
+    // keeps contrast over bright photos (glass stacking audit).
+    Box(modifier.size(48.dp).pressScale(interaction)
+        .clickable(interactionSource = interaction, indication = null,
+            onClick = onClick),
         contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = description, tint = Color.White,
-            modifier = Modifier.size(19.dp))
+        Box(Modifier.size(38.dp)
+            .background(Color.Black.copy(alpha = 0.38f),
+                androidx.compose.foundation.shape.CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.18f),
+                androidx.compose.foundation.shape.CircleShape)
+            .clip(androidx.compose.foundation.shape.CircleShape),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = Color.White,
+                modifier = Modifier.size(19.dp))
+        }
     }
 }
 
@@ -1191,10 +1199,7 @@ fun VideoPreview(
             ViewerGlassIconButton(FsIcons.Back, "Back", onClick = onBack)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 val stamp = item.addedAt ?: item.modifiedAt
-                Text(stamp?.let {
-                    java.text.SimpleDateFormat("MMM d, yyyy",
-                        java.util.Locale.getDefault()).format(java.util.Date(it))
-                } ?: item.name, fontSize = 13.sp, color = Color.White,
+                Text(stamp?.let { formatDateLong(it) } ?: safeDisplayName(item.name), fontSize = 13.sp, color = Color.White,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(formatClock(durationMs), fontSize = 11.sp,

@@ -202,6 +202,12 @@ fun formatDate(millis: Long?): String {
     return fmt.format(Date(millis))
 }
 
+/** Long viewer date, one helper for every surface (skills P2):
+ *  "Dec 28, 2026". Relative/Today rules live in formatDate. */
+fun formatDateLong(millis: Long?): String =
+    if (millis == null || millis <= 0) "Unknown date"
+    else SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
+
 fun formatDateTime(millis: Long?): String =
     if (millis == null || millis <= 0) "Unknown"
     else SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(millis))

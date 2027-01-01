@@ -996,7 +996,7 @@ private fun VolumeCard(
     val usedFrac = if (v.total > 0) v.used.toFloat() / v.total else 0f
     val animatedFrac by animateFloatAsState(
         targetValue = usedFrac,
-        animationSpec = tween(if (animate) 700 else 0),
+        animationSpec = if (animate) MotionTokens.progress() else tween(0),
         label = "storageBar")
     val barColor = when {
         !v.mounted -> MaterialTheme.colorScheme.outline

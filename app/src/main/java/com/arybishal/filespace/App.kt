@@ -450,7 +450,7 @@ fun NavMotion(contentKey: String, depth: Int, preview: Boolean = false,
     val animate = rememberAnimationsEnabled()
     LaunchedEffect(contentKey) {
         prevDepth = depth; prevTab = tabIndex
-        if (animate) progress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        if (animate) progress.animateTo(1f, MotionTokens.nav())
         else progress.snapTo(1f) // system animations off: instant
     }
     val density = LocalDensity.current
@@ -528,11 +528,15 @@ fun FileSpaceRoot(shortcut: ShortcutRequest? = null,
     LaunchedEffect(recentSearches) { state.recentSearches = recentSearches }
 
     FileSpaceTheme(settings.themeMode, settings.amoled, settings.dynamicColor,
-            settings.glassEnabled, settings.glassIntensity) {
+            settings.glassEnabled, settings.glassIntensity,
+            reduceMotion = settings.reduceMotion,
+            reduceTransparency = settings.reduceTransparency) {
         var tab by remember { mutableStateOf(Tab.BROWSE) }
         var stack by remember { mutableStateOf<List<Route>>(emptyList()) }
         val snackbarHost = remember { SnackbarHostState() }
-        state.snackbar = { msg -> scope.launch { snackbarHost.showSnackbar(msg) } }
+        state.snackbar = { msg -> scope.launch {
+            snackbarHost.currentSnackbarData?.dismiss()
+            snackbarHost.showSnackbar(msg) } }
         state.snackbarWithAction = { msg, label, action ->
             scope.launch {
                 val result = snackbarHost.showSnackbar(
@@ -831,7 +835,7 @@ fun FileSpaceRoot(shortcut: ShortcutRequest? = null,
                           (it * Tab.entries.size - 0.5f)
                               .coerceIn(0f, (Tab.entries.size - 1).toFloat())
                       } ?: tab.ordinal.toFloat(),
-                      animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                      animationSpec = MotionTokens.pillSpring(),
                       label = "tabIndicator")
                   Box(
                       Modifier.align(Alignment.BottomCenter)
@@ -1527,6 +1531,24 @@ fun SettingsScreen(state: AppState, updateStatus: String?, onCheckUpdate: () -> 
                         )
                     }
                 }
+            }
+            item {
+                SettingsRow(FsIcons.Compact, "Reduce motion",
+                    "Less animation; screens change instantly",
+                    trailing = {
+                        GlassSwitch(checked = s.reduceMotion,
+                            onCheckedChange = { v ->
+                                state.updateSettings { it.copy(reduceMotion = v) } },
+                            description = "Reduce motion")
+                    })
+                SettingsRow(FsIcons.Contrast, "Reduce transparency",
+                    "Frostier, near-opaque surfaces; higher contrast",
+                    trailing = {
+                        GlassSwitch(checked = s.reduceTransparency,
+                            onCheckedChange = { v ->
+                                state.updateSettings { it.copy(reduceTransparency = v) } },
+                            description = "Reduce transparency")
+                    })
             }
             item { SectionHeader("Browsing") }
             item {

@@ -32,6 +32,9 @@ data class AppSettings(
     val binRetentionDays: Int = 7,
     val appLockEnabled: Boolean = false,
     val dualPane: Boolean = false,
+    // v0.4.3 skills: reduced motion / transparency (accessibility).
+    val reduceMotion: Boolean = false,
+    val reduceTransparency: Boolean = false,
 )
 
 /**
@@ -67,6 +70,8 @@ class Store(context: Context) {
         binRetentionDays = prefs.getInt("binRetentionDays", 7).coerceIn(0, 365),
         appLockEnabled = prefs.getBoolean("appLockEnabled", false),
         dualPane = prefs.getBoolean("dualPane", false),
+        reduceMotion = prefs.getBoolean("reduceMotion", false),
+        reduceTransparency = prefs.getBoolean("reduceTransparency", false),
     )
 
     private fun normalizeLanguage(raw: String?): String =
@@ -99,6 +104,8 @@ class Store(context: Context) {
             .putInt("binRetentionDays", s.binRetentionDays)
             .putBoolean("appLockEnabled", s.appLockEnabled)
             .putBoolean("dualPane", s.dualPane)
+            .putBoolean("reduceMotion", s.reduceMotion)
+            .putBoolean("reduceTransparency", s.reduceTransparency)
             .apply()
         settingsFlow.value = s
     }

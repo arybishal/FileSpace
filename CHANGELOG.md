@@ -2,6 +2,30 @@
 
 Dated, verified changes only. Planned work lives in TASK.md/ROADMAP.md.
 
+## 2027-01-01 (v0.4.3, skills comparison P1+P2 implement)
+- Motion tokens (Motion.kt): one duration/easing/spring set,
+  entrances ease-out <300ms, exits faster, press scale 0.97 on
+  pointer-down (glass/viewer buttons), item animation capped
+  at 500 items, no duration literals outside Motion.kt.
+- Reduced motion + Reduce transparency Settings toggles
+  (transparency off-path = near-opaque frostier surfaces).
+- Layout shift: skeleton rows for Gallery/Cloud loading,
+  tabular numbers (tnum) in typography, scroll-edge fade on
+  Browse/Recent lists, typography tracking tokens.
+- Hitboxes >=48dp everywhere compact buttons live (visual
+  stays 34-40dp): CompactGlassIconButton, viewer buttons,
+  photo/video editor icon buttons.
+- Worst-case: safeDisplayName strips bidi/zero-width controls
+  (emoji/Nepali/RTL kept), formatCount compact badges,
+  MotionTest worst-case suite; date single helper
+  formatDateLong for viewer surfaces.
+- Anchored menus grow from trigger (scale 0.95+fade, origin
+  top-end) for Browse/Cloud/VideoEditor more-menus; toast
+  unify: one snackbar host, new message replaces current.
+- Glass stacking audit: sheets DialogAlpha near-opaque over
+  glass bars, viewer buttons dark scrim over bright photos;
+  Glass.kt kit tokens unchanged (exact-copy lock).
+
 ## 2026-12-30 (v0.4.2, PDF/doc fullscreen + editor redesign + Storage Manager + logo Option 3)
 - PDF compact glass control bar: page pill tap-jump, prev/next
   38dp icons, - 100% + (tap % resets), fit width, fullscreen.

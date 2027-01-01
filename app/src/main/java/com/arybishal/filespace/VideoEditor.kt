@@ -116,7 +116,7 @@ fun VideoEditor(item: FsItem, durationMs: Int,
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxWidth().padding(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                 Icon(FsIcons.Close, contentDescription = "Close", tint = Color.White,
                     modifier = Modifier.size(20.dp))
             }
@@ -127,12 +127,12 @@ fun VideoEditor(item: FsItem, durationMs: Int,
             var moreOpen by remember { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { moreOpen = true },
-                    modifier = Modifier.size(40.dp)) {
+                    modifier = Modifier.size(48.dp)) {
                     Icon(FsIcons.More, contentDescription = "More",
                         tint = Color.White, modifier = Modifier.size(20.dp))
                 }
-                DropdownMenu(expanded = moreOpen,
-                    onDismissRequest = { moreOpen = false }) {
+                AnchoredMenu(expanded = moreOpen,
+                    onDismiss = { moreOpen = false }) {
                     DropdownMenuItem(text = { Text("Reset trim") },
                         onClick = { moreOpen = false
                             startFrac = 0f; endFrac = 1f })
@@ -158,7 +158,7 @@ fun VideoEditor(item: FsItem, durationMs: Int,
                 val v = viewRef ?: return@IconButton
                 if (v.isPlaying) { v.pause(); playing = false }
                 else { v.start(); playing = true }
-            }, modifier = Modifier.size(40.dp)) {
+            }, modifier = Modifier.size(48.dp)) {
                 Icon(if (playing) FsIcons.Pause else FsIcons.Play,
                     contentDescription = "Play or pause", tint = Color.White,
                     modifier = Modifier.size(22.dp))
@@ -168,7 +168,7 @@ fun VideoEditor(item: FsItem, durationMs: Int,
                 modifier = Modifier.weight(1f))
             IconButton(onClick = {
                 mute = !mute
-            }, modifier = Modifier.size(40.dp)) {
+            }, modifier = Modifier.size(48.dp)) {
                 Icon(if (mute) FsIcons.VolumeOff else FsIcons.Volume,
                     contentDescription = "Mute", tint = Color.White,
                     modifier = Modifier.size(20.dp))

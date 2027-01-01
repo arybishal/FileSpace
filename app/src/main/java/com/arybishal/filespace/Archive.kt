@@ -445,7 +445,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
                 LazyColumn(Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 16.dp)) {
                     items(list, key = { it.name }) { e ->
-                        Row(Modifier.animateItem().fillMaxWidth()
+                        Row(Modifier.then(if (itemAnimationEnabled(list.size, !LocalReduceMotion.current)) Modifier.animateItem() else Modifier).fillMaxWidth()
                             .combinedClickable(
                                 onClick = { if (sel.active) sel.toggle(e.name) },
                                 onLongClick = {
@@ -459,7 +459,7 @@ fun ArchiveScreen(state: AppState, item: FsItem) {
                             Icon(if (e.isDir) FsIcons.Folder else FsIcons.Doc,
                                 contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
-                            Text(e.name, fontSize = 14.sp, maxLines = 1,
+                            Text(safeDisplayName(e.name), fontSize = 14.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
                             Text(if (e.isDir || e.size < 0) "" else formatSize(e.size),
